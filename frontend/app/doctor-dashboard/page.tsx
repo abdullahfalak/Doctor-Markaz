@@ -1,17 +1,34 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { useEffect, useState, useCallback, useMemo } from "react";
 import { useRouter } from "next/navigation";
-import { API_URL, formatDate, formatTime, getStatusClass, getImageUrl } from "@/lib/api";
+import Link from "next/link";
+import { API_URL, formatDate, formatTime, getStatusClass, getImageUrl, getQueueStatusBadge } from "@/lib/api";
 
 type Appointment = {
   id: number;
   appointment_date: string;
   appointment_time: string;
   status: string;
+  queue_status?: string;
+  token_number?: string | number;
+  check_in_time?: string | null;
   reason: string | null;
   patient_name: string;
   patient_phone: string;
+  is_today?: boolean;
+  is_future?: boolean;
+};
+
+type QueueSession = {
+  id?: number;
+  doctor_id?: number;
+  queue_date?: string;
+  is_clinic_open: boolean;
+  current_serving_token?: string | number | null;
+  current_appointment_id?: number | null;
+  started_at?: string | null;
+  ended_at?: string | null;
 };
 
 type Availability = {
@@ -33,9 +50,126 @@ const days = [
   { value: 0, name: "Sunday" },
 ];
 
+// ==========================================
+// Professional SVG Icons (Lucide-Style)
+// ==========================================
+
+function IconCrossMed({ className = "w-6 h-6" }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="currentColor">
+      <path d="M10.5 3.75a1.5 1.5 0 013 0v4.5h4.5a1.5 1.5 0 010 3h-4.5v4.5a1.5 1.5 0 01-3 0v-4.5h-4.5a1.5 1.5 0 010-3h4.5v-4.5z" />
+    </svg>
+  );
+}
+
+function IconCalendar({ className = "w-5 h-5" }: { className?: string }) {
+  return (
+    <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+      <path strokeLinecap="round" strokeLinejoin="round" d="M6.75 3v2.25M17.25 3v2.25M3 18.75V7.5a2.25 2.25 0 012.25-2.25h13.5A2.25 2.25 0 0121 7.5v11.25m-18 0A2.25 2.25 0 005.25 21h13.5A2.25 2.25 0 0021 18.75m-18 0v-7.5A2.25 2.25 0 015.25 9h13.5A2.25 2.25 0 0121 11.25v7.5" />
+    </svg>
+  );
+}
+
+function IconClock({ className = "w-5 h-5" }: { className?: string }) {
+  return (
+    <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+      <path strokeLinecap="round" strokeLinejoin="round" d="M12 6v6h4.5m4.5 0a9 9 0 11-18 0 9 9 0 0118 0z" />
+    </svg>
+  );
+}
+
+function IconUser({ className = "w-5 h-5" }: { className?: string }) {
+  return (
+    <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+      <path strokeLinecap="round" strokeLinejoin="round" d="M15.75 6a3.75 3.75 0 11-7.5 0 3.75 3.75 0 017.5 0zM4.501 20.118a7.5 7.5 0 0114.998 0A17.933 17.933 0 0112 21.75c-2.676 0-5.216-.584-7.499-1.632z" />
+    </svg>
+  );
+}
+
+function IconPhone({ className = "w-5 h-5" }: { className?: string }) {
+  return (
+    <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+      <path strokeLinecap="round" strokeLinejoin="round" d="M2.25 6.75c0 8.284 6.716 15 15 15h2.25a2.25 2.25 0 002.25-2.25v-1.372c0-.516-.351-.966-.852-1.091l-4.423-1.106c-.44-.11-.902.055-1.173.417l-.97 1.293c-.282.376-.769.542-1.21.38a12.035 12.035 0 01-7.143-7.143c-.162-.441.004-.928.38-1.21l1.293-.97c.363-.271.527-.734.417-1.173L6.963 3.102a1.125 1.125 0 00-1.091-.852H4.5A2.25 2.25 0 002.25 4.5v2.25z" />
+    </svg>
+  );
+}
+
+function IconCheckCircle({ className = "w-5 h-5" }: { className?: string }) {
+  return (
+    <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+      <path strokeLinecap="round" strokeLinejoin="round" d="M9 12.75L11.25 15 15 9.75M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+    </svg>
+  );
+}
+
+function IconXCircle({ className = "w-5 h-5" }: { className?: string }) {
+  return (
+    <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+      <path strokeLinecap="round" strokeLinejoin="round" d="M9.75 9.75l4.5 4.5m0-4.5l-4.5 4.5M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+    </svg>
+  );
+}
+
+function IconAlertTriangle({ className = "w-5 h-5" }: { className?: string }) {
+  return (
+    <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+      <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
+    </svg>
+  );
+}
+
+function IconBell({ className = "w-5 h-5" }: { className?: string }) {
+  return (
+    <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+      <path strokeLinecap="round" strokeLinejoin="round" d="M14.857 17.082a23.848 23.848 0 005.454-1.31A8.967 8.967 0 0118 9.75v-.7V9A6 6 0 006 9v.75a8.967 8.967 0 01-2.312 6.022c1.733.64 3.56 1.085 5.455 1.31m5.714 0a24.255 24.255 0 01-5.714 0m5.714 0a3 3 0 11-5.714 0" />
+    </svg>
+  );
+}
+
+function IconUsers({ className = "w-5 h-5" }: { className?: string }) {
+  return (
+    <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+      <path strokeLinecap="round" strokeLinejoin="round" d="M15 19.128a9.38 9.38 0 002.625.372 9.337 9.337 0 004.121-.952 4.125 4.125 0 00-7.533-2.493M15 19.128v-.003c0-1.113-.285-2.16-.786-3.07M15 19.128v.106A12.318 12.318 0 018.624 21c-2.331 0-4.512-.645-6.374-1.766l-.001-.109a6.375 6.375 0 0111.964-3.07M12 6.375a3.375 3.375 0 11-6.75 0 3.375 3.375 0 016.75 0zm8.25 2.25a2.625 2.625 0 11-5.25 0 2.625 2.625 0 015.25 0z" />
+    </svg>
+  );
+}
+
+function IconClipboardList({ className = "w-5 h-5" }: { className?: string }) {
+  return (
+    <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+      <path strokeLinecap="round" strokeLinejoin="round" d="M9 12h3.75M9 15h3.75M9 18h3.75m3 .75H18a2.25 2.25 0 002.25-2.25V6.108c0-1.135-.845-2.098-1.976-2.192a48.424 48.424 0 00-1.123-.08m-5.801 0c-.065.21-.1.433-.1.664 0 .414.336.75.75.75h4.5a.75.75 0 00.75-.75 2.25 2.25 0 00-.1-.664m-5.8 0A2.251 2.251 0 0113.5 2.25H15c1.012 0 1.867.668 2.15 1.586m-5.8 0c-.376.023-.75.05-1.124.08C9.095 4.01 8.25 4.973 8.25 6.108V8.25m0 0H4.875c-.621 0-1.125.504-1.125 1.125v11.25c0 .621.504 1.125 1.125 1.125h9.75c.621 0 1.125-.504 1.125-1.125V9.375c0-.621-.504-1.125-1.125-1.125H8.25zM6.75 12h.008v.008H6.75V12zm0 3h.008v.008H6.75V15zm0 3h.008v.008H6.75V18z" />
+    </svg>
+  );
+}
+
+function IconPlay({ className = "w-5 h-5" }: { className?: string }) {
+  return (
+    <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+      <path strokeLinecap="round" strokeLinejoin="round" d="M5.25 5.653c0-.856.917-1.398 1.667-.986l11.54 6.348a1.125 1.125 0 010 1.971l-11.54 6.347a1.125 1.125 0 01-1.667-.985V5.653z" />
+    </svg>
+  );
+}
+
+function IconSquare({ className = "w-5 h-5" }: { className?: string }) {
+  return (
+    <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+      <path strokeLinecap="round" strokeLinejoin="round" d="M5.25 7.5A2.25 2.25 0 017.5 5.25h9a2.25 2.25 0 012.25 2.25v9a2.25 2.25 0 01-2.25 2.25h-9a2.25 2.25 0 01-2.25-2.25v-9z" />
+    </svg>
+  );
+}
+
+function IconFastForward({ className = "w-5 h-5" }: { className?: string }) {
+  return (
+    <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+      <path strokeLinecap="round" strokeLinejoin="round" d="M3 8.688c0-.864.933-1.406 1.683-.977l7.108 4.061a1.125 1.125 0 010 1.956l-7.108 4.061A1.125 1.125 0 013 16.81V8.688zM12.75 8.688c0-.864.933-1.406 1.683-.977l7.108 4.061a1.125 1.125 0 010 1.956l-7.108 4.061a1.125 1.125 0 01-1.683-.977V8.688z" />
+    </svg>
+  );
+}
+
 export default function DoctorDashboard() {
   const router = useRouter();
 
+  const [doctorName, setDoctorName] = useState("Doctor");
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -45,6 +179,20 @@ export default function DoctorDashboard() {
   const [savingSchedule, setSavingSchedule] = useState(false);
   const [scheduleMessage, setScheduleMessage] = useState("");
   const [scheduleError, setScheduleError] = useState("");
+
+  // Clinic Queue State
+  const [queueSession, setQueueSession] = useState<QueueSession | null>(null);
+  const [currentServing, setCurrentServing] = useState<Appointment | null>(null);
+  const [todayAppts, setTodayAppts] = useState<Appointment[]>([]);
+  const [loadingQueue, setLoadingQueue] = useState(true);
+  const [queueActionLoading, setQueueActionLoading] = useState(false);
+  const [queueMessage, setQueueMessage] = useState("");
+  const [queueError, setQueueError] = useState("");
+
+  // Navigation tab state: "queue" | "appointments" | "schedule"
+  const [activeTab, setActiveTab] = useState<"queue" | "appointments" | "schedule">("queue");
+  // Appointments filter: "all" | "pending" | "upcoming" | "completed" | "cancelled"
+  const [apptFilter, setApptFilter] = useState<"all" | "pending" | "upcoming" | "completed" | "cancelled">("all");
 
   // ==========================================
   // Authentication
@@ -67,10 +215,15 @@ export default function DoctorDashboard() {
         return;
       }
 
+      if (user.name) {
+        setDoctorName(user.name);
+      }
+
       fetchAppointments(token);
       fetchAvailability(token);
-    } catch (error) {
-      console.error(error);
+      fetchTodayQueue(token);
+    } catch (err) {
+      console.error(err);
 
       localStorage.removeItem("doctorMarkazToken");
       localStorage.removeItem("doctorMarkazUser");
@@ -80,20 +233,226 @@ export default function DoctorDashboard() {
   }, [router]);
 
   // ==========================================
+  // Fetch Today's Queue & Auto Polling
+  // ==========================================
+
+  const fetchTodayQueue = useCallback(async (token: string) => {
+    try {
+      setLoadingQueue(true);
+      const res = await fetch(`${API_URL}/api/doctor/queue/today`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (res.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+      if (res.ok) {
+        const data = await res.json();
+        setQueueSession(data.queue_session || null);
+        setCurrentServing(data.current_serving || null);
+        setTodayAppts(data.appointments || []);
+      }
+    } catch (err) {
+      console.error("Queue fetch error:", err);
+    } finally {
+      setLoadingQueue(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    const token = localStorage.getItem("doctorMarkazToken");
+    if (!token) return;
+
+    const interval = setInterval(() => {
+      if (document.visibilityState === "visible") {
+        fetchTodayQueue(token);
+      }
+    }, 12000);
+
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") {
+        fetchTodayQueue(token);
+      }
+    };
+    document.addEventListener("visibilitychange", handleVisibility);
+
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
+  }, [fetchTodayQueue]);
+
+  // ==========================================
+  // Clinic Queue Actions
+  // ==========================================
+
+  const handleStartClinic = async () => {
+    const token = localStorage.getItem("doctorMarkazToken");
+    if (!token) return router.push("/login");
+    try {
+      setQueueActionLoading(true);
+      setQueueError("");
+      setQueueMessage("");
+      const res = await fetch(`${API_URL}/api/doctor/queue/start`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setQueueError(data.message || "Failed to start clinic session.");
+        return;
+      }
+      setQueueMessage("Clinic session started successfully.");
+      await fetchTodayQueue(token);
+    } catch {
+      setQueueError("Unable to connect to server.");
+    } finally {
+      setQueueActionLoading(false);
+    }
+  };
+
+  const handleEndClinic = async () => {
+    const token = localStorage.getItem("doctorMarkazToken");
+    if (!token) return router.push("/login");
+    if (!confirm("Are you sure you want to end today's clinic session?")) return;
+    try {
+      setQueueActionLoading(true);
+      setQueueError("");
+      setQueueMessage("");
+      const res = await fetch(`${API_URL}/api/doctor/queue/end`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setQueueError(data.message || "Failed to end clinic session.");
+        return;
+      }
+      setQueueMessage("Clinic session ended.");
+      await fetchTodayQueue(token);
+    } catch {
+      setQueueError("Unable to connect to server.");
+    } finally {
+      setQueueActionLoading(false);
+    }
+  };
+
+  const handleCallNext = async () => {
+    const token = localStorage.getItem("doctorMarkazToken");
+    if (!token) return router.push("/login");
+    try {
+      setQueueActionLoading(true);
+      setQueueError("");
+      setQueueMessage("");
+      const res = await fetch(`${API_URL}/api/doctor/queue/call-next`, {
+        method: "PATCH",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setQueueError(data.message || "Failed to call next patient.");
+        return;
+      }
+      setQueueMessage(data.message || "Next patient called.");
+      await fetchTodayQueue(token);
+      await fetchAppointments(token);
+    } catch {
+      setQueueError("Unable to connect to server.");
+    } finally {
+      setQueueActionLoading(false);
+    }
+  };
+
+  const handleCompleteConsultation = async () => {
+    const token = localStorage.getItem("doctorMarkazToken");
+    if (!token) return router.push("/login");
+    try {
+      setQueueActionLoading(true);
+      setQueueError("");
+      setQueueMessage("");
+      const res = await fetch(`${API_URL}/api/doctor/queue/complete-current`, {
+        method: "PATCH",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setQueueError(data.message || "Failed to complete consultation.");
+        return;
+      }
+      setQueueMessage("Consultation completed.");
+      await fetchTodayQueue(token);
+      await fetchAppointments(token);
+    } catch {
+      setQueueError("Unable to connect to server.");
+    } finally {
+      setQueueActionLoading(false);
+    }
+  };
+
+  const handleSkipPatient = async () => {
+    const token = localStorage.getItem("doctorMarkazToken");
+    if (!token) return router.push("/login");
+    try {
+      setQueueActionLoading(true);
+      setQueueError("");
+      setQueueMessage("");
+      const res = await fetch(`${API_URL}/api/doctor/queue/skip-current`, {
+        method: "PATCH",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setQueueError(data.message || "Failed to skip patient.");
+        return;
+      }
+      setQueueMessage("Patient marked as skipped.");
+      await fetchTodayQueue(token);
+      await fetchAppointments(token);
+    } catch {
+      setQueueError("Unable to connect to server.");
+    } finally {
+      setQueueActionLoading(false);
+    }
+  };
+
+  const handleManualCheckIn = async (appointmentId: number) => {
+    const token = localStorage.getItem("doctorMarkazToken");
+    if (!token) return router.push("/login");
+    try {
+      setQueueActionLoading(true);
+      setQueueError("");
+      const res = await fetch(`${API_URL}/api/doctor/appointments/${appointmentId}/check-in`, {
+        method: "PATCH",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setQueueError(data.message || "Failed to check in patient.");
+        return;
+      }
+      setQueueMessage(data.message || "Patient checked in.");
+      await fetchTodayQueue(token);
+      await fetchAppointments(token);
+    } catch {
+      setQueueError("Unable to connect to server.");
+    } finally {
+      setQueueActionLoading(false);
+    }
+  };
+
+  // ==========================================
   // Logout / Session Expired
   // ==========================================
 
   const logout = () => {
     localStorage.removeItem("doctorMarkazToken");
     localStorage.removeItem("doctorMarkazUser");
-
     router.push("/login");
   };
 
   const handleUnauthorized = () => {
     localStorage.removeItem("doctorMarkazToken");
     localStorage.removeItem("doctorMarkazUser");
-
     router.push("/login");
   };
 
@@ -128,9 +487,8 @@ export default function DoctorDashboard() {
       }
 
       setAppointments(data.appointments || []);
-    } catch (error) {
-      console.error("Fetch appointments error:", error);
-
+    } catch (err) {
+      console.error("Fetch appointments error:", err);
       setError("Unable to connect to server.");
     } finally {
       setLoading(false);
@@ -163,14 +521,11 @@ export default function DoctorDashboard() {
       }
 
       if (!response.ok) {
-        setScheduleError(
-          data.message || "Failed to load schedule"
-        );
+        setScheduleError(data.message || "Failed to load schedule");
         return;
       }
 
-      const savedAvailability: Availability[] =
-        data.availability || [];
+      const savedAvailability: Availability[] = data.availability || [];
 
       const completeSchedule: Availability[] = days.map((day) => {
         const existing = savedAvailability.find(
@@ -200,12 +555,60 @@ export default function DoctorDashboard() {
       });
 
       setAvailability(completeSchedule);
-    } catch (error) {
-      console.error("Fetch availability error:", error);
-
+    } catch (err) {
+      console.error("Fetch availability error:", err);
       setScheduleError("Unable to connect to server.");
     } finally {
       setLoadingSchedule(false);
+    }
+  };
+
+  // ==========================================
+  // Check if Appointment is in Future (Asia/Karachi)
+  // ==========================================
+
+  const isAppointmentInFuture = (appt: Appointment): boolean => {
+    if (typeof appt.is_future === "boolean") {
+      return appt.is_future;
+    }
+    if (!appt.appointment_date) return false;
+    const cleanDate = appt.appointment_date.split("T")[0];
+    try {
+      const todayKarachi = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Karachi",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(new Date());
+      return cleanDate > todayKarachi;
+    } catch {
+      const today = new Date();
+      const yyyy = today.getFullYear();
+      const mm = String(today.getMonth() + 1).padStart(2, "0");
+      const dd = String(today.getDate()).padStart(2, "0");
+      return cleanDate > `${yyyy}-${mm}-${dd}`;
+    }
+  };
+
+  // Check if appointment is scheduled for today (Asia/Karachi)
+  const isTodayAppt = (appt: Appointment): boolean => {
+    if (typeof appt.is_today === "boolean") return appt.is_today;
+    if (!appt.appointment_date) return false;
+    const cleanDate = appt.appointment_date.split("T")[0];
+    try {
+      const todayKarachi = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Karachi",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(new Date());
+      return cleanDate === todayKarachi;
+    } catch {
+      const today = new Date();
+      const yyyy = today.getFullYear();
+      const mm = String(today.getMonth() + 1).padStart(2, "0");
+      const dd = String(today.getDate()).padStart(2, "0");
+      return cleanDate === `${yyyy}-${mm}-${dd}`;
     }
   };
 
@@ -247,16 +650,13 @@ export default function DoctorDashboard() {
       }
 
       if (!response.ok) {
-        alert(
-          data.message || "Failed to update appointment."
-        );
+        alert(data.message || "Failed to update appointment.");
         return;
       }
 
       await fetchAppointments(token);
-    } catch (error) {
-      console.error("Update appointment error:", error);
-
+    } catch (err) {
+      console.error("Update appointment error:", err);
       alert("Unable to connect to server.");
     }
   };
@@ -300,35 +700,23 @@ export default function DoctorDashboard() {
     setScheduleMessage("");
     setScheduleError("");
 
-    const enabledDays = availability.filter(
-      (item) => item.is_available
-    );
+    const enabledDays = availability.filter((item) => item.is_available);
 
     // Validate time
     for (const item of enabledDays) {
       if (!item.start_time || !item.end_time) {
         const dayName =
-          days.find(
-            (day) => day.value === item.day_of_week
-          )?.name || "selected day";
+          days.find((day) => day.value === item.day_of_week)?.name || "selected day";
 
-        setScheduleError(
-          `Please select start and end time for ${dayName}.`
-        );
-
+        setScheduleError(`Please select start and end time for ${dayName}.`);
         return;
       }
 
       if (item.start_time >= item.end_time) {
         const dayName =
-          days.find(
-            (day) => day.value === item.day_of_week
-          )?.name || "selected day";
+          days.find((day) => day.value === item.day_of_week)?.name || "selected day";
 
-        setScheduleError(
-          `End time must be later than start time for ${dayName}.`
-        );
-
+        setScheduleError(`End time must be later than start time for ${dayName}.`);
         return;
       }
     }
@@ -340,12 +728,10 @@ export default function DoctorDashboard() {
         `${API_URL}/api/doctor/availability`,
         {
           method: "PUT",
-
           headers: {
             "Content-Type": "application/json",
             Authorization: `Bearer ${token}`,
           },
-
           body: JSON.stringify({
             availability: enabledDays.map((item) => ({
               day_of_week: item.day_of_week,
@@ -365,21 +751,14 @@ export default function DoctorDashboard() {
       }
 
       if (!response.ok) {
-        setScheduleError(
-          data.message || "Failed to save schedule."
-        );
-
+        setScheduleError(data.message || "Failed to save schedule.");
         return;
       }
 
-      setScheduleMessage(
-        "Your schedule has been saved successfully."
-      );
-
+      setScheduleMessage("Your practice schedule has been saved successfully.");
       await fetchAvailability(token);
-    } catch (error) {
-      console.error("Save availability error:", error);
-
+    } catch (err) {
+      console.error("Save availability error:", err);
       setScheduleError("Unable to connect to server.");
     } finally {
       setSavingSchedule(false);
@@ -387,509 +766,950 @@ export default function DoctorDashboard() {
   };
 
   // ==========================================
-  // Loading
+  // Categorized Statistics & Filtered Lists
   // ==========================================
 
-  if (loading) {
-    return (
-      <main className="flex min-h-screen items-center justify-center bg-gray-50">
-        <div className="text-center">
-          <div className="mb-3 text-4xl">👨‍⚕️</div>
+  const pendingAppointments = useMemo(
+    () => appointments.filter((a) => a.status === "pending"),
+    [appointments]
+  );
 
-          <p className="text-gray-600">
-            Loading Doctor Dashboard...
-          </p>
+  const confirmedAppointments = useMemo(
+    () => appointments.filter((a) => a.status === "confirmed"),
+    [appointments]
+  );
+
+  const upcomingAppointments = useMemo(
+    () => appointments.filter((a) => isAppointmentInFuture(a) && a.status === "confirmed"),
+    [appointments]
+  );
+
+  const completedAppointments = useMemo(
+    () => appointments.filter((a) => a.status === "completed"),
+    [appointments]
+  );
+
+  const cancelledAppointments = useMemo(
+    () => appointments.filter((a) => a.status === "cancelled"),
+    [appointments]
+  );
+
+  // Next patient in line from today's queue
+  const nextWaitingPatient = useMemo(() => {
+    return (
+      todayAppts.find((a) => a.queue_status === "waiting" && a.id !== currentServing?.id) ||
+      todayAppts.find((a) => a.status === "confirmed" && a.queue_status !== "completed" && a.id !== currentServing?.id)
+    );
+  }, [todayAppts, currentServing]);
+
+  // Filtered appointment list for the Appointments Tab
+  const filteredAppointments = useMemo(() => {
+    switch (apptFilter) {
+      case "pending":
+        return pendingAppointments;
+      case "upcoming":
+        return upcomingAppointments;
+      case "completed":
+        return completedAppointments;
+      case "cancelled":
+        return cancelledAppointments;
+      default:
+        return appointments;
+    }
+  }, [apptFilter, appointments, pendingAppointments, upcomingAppointments, completedAppointments, cancelledAppointments]);
+
+  // ==========================================
+  // Loading State
+  // ==========================================
+
+  if (loading && appointments.length === 0) {
+    return (
+      <main className="flex min-h-screen items-center justify-center bg-[#F8FAFC]">
+        <div className="text-center p-6">
+          <div className="h-12 w-12 mx-auto rounded-full border-4 border-teal-100 border-t-[#0F766E] animate-spin mb-4" />
+          <h2 className="text-base font-bold text-[#1E293B]">Loading Clinical Workbench...</h2>
+          <p className="text-sm text-slate-500 mt-1">Retrieving patient appointments and live clinic session.</p>
         </div>
       </main>
     );
   }
 
-  // ==========================================
-  // Dashboard
-  // ==========================================
-
   return (
-    <main className="min-h-screen bg-gray-50">
+    <main className="min-h-screen bg-[#F8FAFC] text-[#1E293B] antialiased pb-16">
 
-      {/* Header */}
+      {/* ======================================
+          Header
+      ======================================= */}
+      <header className="bg-white/95 backdrop-blur-md border-b border-slate-200/80 sticky top-0 z-40">
+        <div className="mx-auto flex max-w-7xl items-center justify-between px-4 sm:px-6 py-4">
 
-      <header className="border-b bg-white">
-        <div className="mx-auto flex max-w-6xl items-center justify-between px-4 py-4">
+          {/* Logo & Platform Label */}
+          <Link href="/" className="flex items-center gap-2.5 group">
+            <div className="h-9 w-9 rounded-xl bg-gradient-to-tr from-[#0F766E] to-[#14B8A6] flex items-center justify-center text-white shadow-xs">
+              <IconCrossMed className="w-5 h-5" />
+            </div>
+            <div>
+              <span className="text-lg sm:text-xl font-extrabold text-[#1E293B] tracking-tight block leading-none">
+                Doctor <span className="text-[#0F766E]">Markaz</span>
+              </span>
+              <span className="text-[10px] font-bold text-teal-700 uppercase tracking-widest block mt-0.5">
+                Clinical Workbench
+              </span>
+            </div>
+          </Link>
 
-          <div>
-            <h1 className="text-2xl font-bold text-blue-700">
-              Doctor Markaz
-            </h1>
+          {/* Right Header Navigation */}
+          <div className="flex items-center gap-3">
+            <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-full bg-teal-50 border border-teal-200/60 text-xs font-semibold text-[#0F766E]">
+              <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
+              <span>Dr. {doctorName}</span>
+            </div>
 
-            <p className="text-sm text-gray-500">
-              Doctor Dashboard
-            </p>
+            <button
+              onClick={logout}
+              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-white px-3.5 py-2 text-xs font-bold text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+            >
+              <span>Sign Out</span>
+            </button>
           </div>
-
-          <button
-            onClick={logout}
-            className="rounded-lg bg-red-500 px-4 py-2 text-sm font-semibold text-white hover:bg-red-600"
-          >
-            Logout
-          </button>
 
         </div>
       </header>
 
-      {/* Main */}
+      {/* ======================================
+          Workbench Main Content
+      ======================================= */}
+      <div className="mx-auto max-w-7xl px-4 sm:px-6 py-8 space-y-8">
 
-      <div className="mx-auto max-w-6xl px-4 py-8">
-
-        {/* Welcome */}
-
-        <div className="mb-8 rounded-2xl bg-blue-700 p-6 text-white">
-
-          <h2 className="text-2xl font-bold">
-            Welcome, Doctor 👨‍⚕️
-          </h2>
-
-          <p className="mt-2 text-blue-100">
-            Manage your patient appointments and
-            consultation schedule from here.
-          </p>
-
-        </div>
-
-        {/* Stats */}
-
-        <div className="mb-8 grid gap-4 sm:grid-cols-3">
-
-          {/* Total */}
-
-          <div className="rounded-2xl bg-white p-5 shadow-sm">
-
-            <p className="text-sm text-gray-500">
-              Total Appointments
-            </p>
-
-            <p className="mt-2 text-3xl font-bold text-gray-900">
-              {appointments.length}
-            </p>
-
-          </div>
-
-          {/* Pending */}
-
-          <div className="rounded-2xl bg-white p-5 shadow-sm">
-
-            <p className="text-sm text-gray-500">
-              Pending
-            </p>
-
-            <p className="mt-2 text-3xl font-bold text-yellow-600">
-              {
-                appointments.filter(
-                  (item) => item.status === "pending"
-                ).length
-              }
-            </p>
-
-          </div>
-
-          {/* Confirmed */}
-
-          <div className="rounded-2xl bg-white p-5 shadow-sm">
-
-            <p className="text-sm text-gray-500">
-              Confirmed
-            </p>
-
-            <p className="mt-2 text-3xl font-bold text-green-600">
-              {
-                appointments.filter(
-                  (item) => item.status === "confirmed"
-                ).length
-              }
-            </p>
-
-          </div>
-
-        </div>
-
-        {/* ==========================================
-            MY SCHEDULE
-        ========================================== */}
-
-        <section className="mb-10 rounded-2xl bg-white p-6 shadow-sm">
-
-          <div className="mb-6">
-
-            <h2 className="text-xl font-bold text-gray-900">
-              📅 My Schedule
-            </h2>
-
-            <p className="mt-1 text-sm text-gray-500">
-              Set the days and times when patients can
-              book appointments with you.
-            </p>
-
-          </div>
-
-          {/* Schedule Error */}
-
-          {scheduleError && (
-            <div className="mb-5 rounded-xl border border-red-200 bg-red-50 p-4 text-sm text-red-700">
-              {scheduleError}
-            </div>
-          )}
-
-          {/* Schedule Success */}
-
-          {scheduleMessage && (
-            <div className="mb-5 rounded-xl border border-green-200 bg-green-50 p-4 text-sm text-green-700">
-              {scheduleMessage}
-            </div>
-          )}
-
-          {/* Loading Schedule */}
-
-          {loadingSchedule ? (
-            <div className="rounded-xl bg-gray-50 p-8 text-center">
-
-              <div className="mx-auto mb-3 h-8 w-8 animate-spin rounded-full border-4 border-blue-200 border-t-blue-600"></div>
-
-              <p className="text-sm text-gray-500">
-                Loading your schedule...
+        {/* Doctor Welcome Banner */}
+        <div className="rounded-3xl bg-gradient-to-r from-[#0F766E] via-[#115E59] to-[#1E293B] p-6 sm:p-8 text-white shadow-md relative overflow-hidden">
+          <div className="absolute top-0 right-0 w-80 h-80 bg-white/5 rounded-full blur-2xl pointer-events-none -mr-20 -mt-20" />
+          
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-6 relative z-10">
+            <div>
+              <div className="inline-flex items-center gap-2 rounded-full bg-white/10 px-3 py-1 text-xs font-semibold text-teal-100 backdrop-blur-xs mb-3">
+                <IconCrossMed className="w-3.5 h-3.5 text-teal-300" />
+                <span>Verified Outpatient Medical Practice</span>
+              </div>
+              <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
+                Welcome, Dr. {doctorName}
+              </h1>
+              <p className="mt-1 text-sm text-teal-100/90 max-w-2xl leading-relaxed">
+                Manage your real-time outpatient queue, review patient consultation requests, and calibrate your weekly clinic hours.
               </p>
+            </div>
+
+            {/* Session Indicator Badge */}
+            <div className="self-start sm:self-auto shrink-0 bg-white/10 border border-white/20 rounded-2xl p-4 backdrop-blur-xs text-right">
+              <span className="text-[11px] font-semibold text-teal-200 uppercase tracking-wider block">
+                Today’s Session Status
+              </span>
+              <div className="mt-1 flex items-center gap-2 justify-end">
+                <span className={`h-2.5 w-2.5 rounded-full ${queueSession?.is_clinic_open ? "bg-emerald-400 animate-pulse" : "bg-slate-300"}`} />
+                <span className="text-sm font-extrabold text-white">
+                  {queueSession?.is_clinic_open ? "Clinic In Session" : "Session Closed"}
+                </span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        {/* ======================================
+            Appointment KPI Statistics Cards
+        ======================================= */}
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
+          
+          {/* Today's Queue */}
+          <div className="rounded-2xl bg-white border border-slate-200/80 p-5 shadow-2xs flex flex-col justify-between">
+            <div className="flex items-center justify-between mb-3">
+              <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Today’s Queue</span>
+              <div className="h-9 w-9 rounded-xl bg-teal-50 text-[#0F766E] flex items-center justify-center">
+                <IconUsers className="w-5 h-5" />
+              </div>
+            </div>
+            <div>
+              <p className="text-2xl sm:text-3xl font-black text-[#1E293B]">
+                {todayAppts.length}
+              </p>
+              <p className="text-xs text-slate-500 mt-1">
+                Patients scheduled for today
+              </p>
+            </div>
+          </div>
+
+          {/* Pending Confirmations */}
+          <div className="rounded-2xl bg-white border border-slate-200/80 p-5 shadow-2xs flex flex-col justify-between">
+            <div className="flex items-center justify-between mb-3">
+              <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Pending Review</span>
+              <div className="h-9 w-9 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center">
+                <IconAlertTriangle className="w-5 h-5" />
+              </div>
+            </div>
+            <div>
+              <div className="flex items-baseline gap-2">
+                <p className="text-2xl sm:text-3xl font-black text-amber-600">
+                  {pendingAppointments.length}
+                </p>
+                {pendingAppointments.length > 0 && (
+                  <span className="text-[11px] font-bold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-full border border-amber-200">
+                    Action needed
+                  </span>
+                )}
+              </div>
+              <p className="text-xs text-slate-500 mt-1">
+                Awaiting your confirmation
+              </p>
+            </div>
+          </div>
+
+          {/* Confirmed Appointments */}
+          <div className="rounded-2xl bg-white border border-slate-200/80 p-5 shadow-2xs flex flex-col justify-between">
+            <div className="flex items-center justify-between mb-3">
+              <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Confirmed</span>
+              <div className="h-9 w-9 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
+                <IconCheckCircle className="w-5 h-5" />
+              </div>
+            </div>
+            <div>
+              <p className="text-2xl sm:text-3xl font-black text-emerald-700">
+                {confirmedAppointments.length}
+              </p>
+              <p className="text-xs text-slate-500 mt-1">
+                {upcomingAppointments.length} upcoming in schedule
+              </p>
+            </div>
+          </div>
+
+          {/* Total Appointments Roster */}
+          <div className="rounded-2xl bg-white border border-slate-200/80 p-5 shadow-2xs flex flex-col justify-between">
+            <div className="flex items-center justify-between mb-3">
+              <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Total Consultations</span>
+              <div className="h-9 w-9 rounded-xl bg-slate-100 text-slate-700 flex items-center justify-center">
+                <IconClipboardList className="w-5 h-5" />
+              </div>
+            </div>
+            <div>
+              <p className="text-2xl sm:text-3xl font-black text-[#1E293B]">
+                {appointments.length}
+              </p>
+              <p className="text-xs text-slate-500 mt-1">
+                {completedAppointments.length} completed all-time
+              </p>
+            </div>
+          </div>
+
+        </div>
+
+        {/* ======================================
+            Navigation Tabs
+        ======================================= */}
+        <div className="flex border-b border-slate-200">
+          <nav className="flex space-x-2 sm:space-x-4">
+            
+            <button
+              type="button"
+              onClick={() => setActiveTab("queue")}
+              className={`pb-4 px-3 sm:px-4 text-xs sm:text-sm font-bold border-b-2 transition flex items-center gap-2 cursor-pointer ${
+                activeTab === "queue"
+                  ? "border-[#0F766E] text-[#0F766E]"
+                  : "border-transparent text-slate-500 hover:text-slate-800"
+              }`}
+            >
+              <IconClock className="w-4 h-4" />
+              <span>Today’s Clinic Queue</span>
+              {todayAppts.length > 0 && (
+                <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${activeTab === "queue" ? "bg-teal-50 text-[#0F766E]" : "bg-slate-100 text-slate-600"}`}>
+                  {todayAppts.length}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab("appointments")}
+              className={`pb-4 px-3 sm:px-4 text-xs sm:text-sm font-bold border-b-2 transition flex items-center gap-2 cursor-pointer ${
+                activeTab === "appointments"
+                  ? "border-[#0F766E] text-[#0F766E]"
+                  : "border-transparent text-slate-500 hover:text-slate-800"
+              }`}
+            >
+              <IconCalendar className="w-4 h-4" />
+              <span>Patient Appointments</span>
+              {pendingAppointments.length > 0 && (
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-800">
+                  {pendingAppointments.length}
+                </span>
+              )}
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab("schedule")}
+              className={`pb-4 px-3 sm:px-4 text-xs sm:text-sm font-bold border-b-2 transition flex items-center gap-2 cursor-pointer ${
+                activeTab === "schedule"
+                  ? "border-[#0F766E] text-[#0F766E]"
+                  : "border-transparent text-slate-500 hover:text-slate-800"
+              }`}
+            >
+              <IconClipboardList className="w-4 h-4" />
+              <span>Weekly Practice Schedule</span>
+            </button>
+
+          </nav>
+        </div>
+
+        {/* ======================================
+            TAB 1: TODAY'S CLINIC QUEUE (LIVE WORKBENCH)
+        ======================================= */}
+        {activeTab === "queue" && (
+          <div className="space-y-6">
+            
+            {/* Session Controller & Feedback Alerts */}
+            <div className="rounded-3xl border border-slate-200/80 bg-white p-6 shadow-sm">
+              <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 pb-6 border-b border-slate-100">
+                <div>
+                  <div className="flex items-center gap-2.5">
+                    <div className="h-8 w-8 rounded-lg bg-teal-50 text-[#0F766E] flex items-center justify-center">
+                      <IconClock className="w-4 h-4" />
+                    </div>
+                    <h2 className="text-xl font-bold text-[#1E293B]">
+                      Today’s Live Clinic Session
+                    </h2>
+                    {queueSession?.is_clinic_open ? (
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-200 px-3 py-0.5 text-xs font-bold text-emerald-800">
+                        <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
+                        Live Pacing Active
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center gap-1.5 rounded-full bg-slate-100 border border-slate-200 px-3 py-0.5 text-xs font-medium text-slate-600">
+                        Session Closed
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-xs text-slate-500 mt-1">
+                    Control live consultation calling, patient arrival pacing, and consultation completions.
+                  </p>
+                </div>
+
+                {/* Session Start / End Buttons */}
+                <div className="flex items-center gap-3">
+                  {!queueSession?.is_clinic_open ? (
+                    <button
+                      type="button"
+                      onClick={handleStartClinic}
+                      disabled={queueActionLoading}
+                      className="inline-flex items-center gap-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-5 py-2.5 text-xs sm:text-sm font-bold shadow-sm transition cursor-pointer disabled:opacity-50"
+                    >
+                      <IconPlay className="w-4 h-4" />
+                      <span>Start Clinic Session</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={handleEndClinic}
+                      disabled={queueActionLoading}
+                      className="inline-flex items-center gap-2 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 px-4 py-2.5 text-xs sm:text-sm font-bold transition cursor-pointer disabled:opacity-50"
+                    >
+                      <IconSquare className="w-4 h-4" />
+                      <span>End Today’s Session</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {/* Action Feedback Messages */}
+              {queueMessage && (
+                <div className="mt-4 rounded-xl bg-emerald-50 border border-emerald-200 p-3.5 text-xs font-semibold text-emerald-800 flex items-center justify-between">
+                  <span>✓ {queueMessage}</span>
+                  <button
+                    type="button"
+                    onClick={() => setQueueMessage("")}
+                    className="text-emerald-700 hover:text-emerald-900 font-bold ml-2"
+                  >
+                    ✕
+                  </button>
+                </div>
+              )}
+              {queueError && (
+                <div className="mt-4 rounded-xl bg-rose-50 border border-rose-200 p-3.5 text-xs font-semibold text-rose-800 flex items-center justify-between">
+                  <span>⚠️ {queueError}</span>
+                  <button
+                    type="button"
+                    onClick={() => setQueueError("")}
+                    className="text-rose-700 hover:text-rose-900 font-bold ml-2"
+                  >
+                    ✕
+                  </button>
+                </div>
+              )}
+
+              {/* Active Consultation Spotlight */}
+              {queueSession?.is_clinic_open ? (
+                <div className="mt-6 rounded-2xl bg-gradient-to-r from-teal-50/70 via-slate-50 to-teal-50/50 border border-teal-200/80 p-5 sm:p-6">
+                  <div className="flex items-center justify-between mb-4">
+                    <span className="text-xs font-bold uppercase tracking-wider text-[#0F766E] flex items-center gap-1.5">
+                      <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
+                      Active Patient in Consultation Room
+                    </span>
+                    {currentServing && (
+                      <span className="text-xs font-semibold text-slate-500">
+                        Scheduled: {formatTime(currentServing.appointment_time)}
+                      </span>
+                    )}
+                  </div>
+
+                  {currentServing ? (
+                    <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-5">
+                      <div className="flex items-start gap-4">
+                        <div className="h-14 w-14 rounded-2xl bg-[#0F766E] text-white flex flex-col items-center justify-center shrink-0 shadow-xs">
+                          <span className="text-[10px] font-semibold uppercase opacity-80">Token</span>
+                          <span className="text-xl font-black">#{currentServing.token_number}</span>
+                        </div>
+
+                        <div>
+                          <h3 className="text-lg font-extrabold text-[#1E293B]">
+                            {currentServing.patient_name}
+                          </h3>
+                          <div className="flex flex-wrap items-center gap-3 text-xs text-slate-600 mt-1">
+                            <span className="flex items-center gap-1">
+                              <IconPhone className="w-3.5 h-3.5 text-slate-400" />
+                              {currentServing.patient_phone}
+                            </span>
+                            {currentServing.check_in_time && (
+                              <span className="text-emerald-700 font-medium">
+                                Checked in at {formatTime(currentServing.check_in_time.split("T")[1]?.slice(0, 5) || "")}
+                              </span>
+                            )}
+                          </div>
+                          {currentServing.reason && (
+                            <p className="mt-2 text-xs text-slate-600 bg-white/80 rounded-lg p-2.5 border border-teal-100 max-w-xl">
+                              <span className="font-bold text-slate-700">Consultation Reason: </span>
+                              {currentServing.reason}
+                            </p>
+                          )}
+                        </div>
+                      </div>
+
+                      {/* Consultation Actions */}
+                      <div className="flex flex-wrap items-center gap-2.5 self-start lg:self-auto">
+                        <button
+                          type="button"
+                          onClick={handleCompleteConsultation}
+                          disabled={queueActionLoading}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2.5 text-xs sm:text-sm font-bold shadow-xs transition cursor-pointer disabled:opacity-50"
+                        >
+                          <IconCheckCircle className="w-4 h-4" />
+                          <span>Mark Completed</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleSkipPatient}
+                          disabled={queueActionLoading}
+                          className="inline-flex items-center gap-1.5 rounded-xl border border-amber-200 bg-amber-50 hover:bg-amber-100 text-amber-800 px-3.5 py-2.5 text-xs sm:text-sm font-bold transition cursor-pointer disabled:opacity-50"
+                        >
+                          <IconFastForward className="w-4 h-4" />
+                          <span>Skip (No-Show)</span>
+                        </button>
+                        <button
+                          type="button"
+                          onClick={handleCallNext}
+                          disabled={queueActionLoading || Boolean(currentServing)}
+                          className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white px-4 py-2.5 text-xs sm:text-sm font-bold shadow-xs transition cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed"
+                        >
+                          <IconBell className="w-4 h-4" />
+                          <span>Call Next</span>
+                        </button>
+                      </div>
+                    </div>
+                  ) : (
+                    <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 py-2">
+                      <p className="text-sm font-medium text-slate-600">
+                        No patient is currently inside the consultation room.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={handleCallNext}
+                        disabled={queueActionLoading}
+                        className="inline-flex items-center gap-2 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white px-5 py-2.5 text-xs sm:text-sm font-bold shadow-xs transition cursor-pointer disabled:opacity-50"
+                      >
+                        <IconBell className="w-4 h-4" />
+                        <span>Call Next Waiting Patient</span>
+                      </button>
+                    </div>
+                  )}
+                </div>
+              ) : (
+                <div className="mt-6 rounded-2xl bg-[#F8FAFC] border border-slate-200 p-6 text-center">
+                  <div className="h-10 w-10 mx-auto rounded-xl bg-teal-50 text-[#0F766E] flex items-center justify-center mb-2">
+                    <IconClock className="w-5 h-5" />
+                  </div>
+                  <h4 className="text-base font-bold text-[#1E293B]">Clinic session is currently closed</h4>
+                  <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
+                    When you are ready to begin calling checked-in patients for consultations, click "Start Clinic Session" above.
+                  </p>
+                </div>
+              )}
+
+              {/* Up Next in Waiting Room */}
+              {queueSession?.is_clinic_open && nextWaitingPatient && (
+                <div className="mt-4 rounded-xl bg-slate-50 border border-slate-200/80 p-4 flex items-center justify-between gap-4 text-xs">
+                  <div className="flex items-center gap-3">
+                    <span className="font-bold uppercase tracking-wider text-slate-400">Up Next in Line:</span>
+                    <span className="font-bold text-slate-900">
+                      Token #{nextWaitingPatient.token_number || "—"} ({nextWaitingPatient.patient_name})
+                    </span>
+                    <span className="text-slate-500 hidden sm:inline">
+                      • Scheduled: {formatTime(nextWaitingPatient.appointment_time)}
+                    </span>
+                  </div>
+                  <span className="text-emerald-700 font-semibold shrink-0">
+                    {nextWaitingPatient.queue_status === "waiting" ? "Checked In at Clinic" : "Confirmed"}
+                  </span>
+                </div>
+              )}
 
             </div>
-          ) : (
+
+            {/* Today's Queue Roster List */}
+            <div className="rounded-3xl border border-slate-200/80 bg-white p-6 shadow-sm">
+              <div className="flex items-center justify-between mb-4">
+                <h3 className="text-base font-bold text-[#1E293B]">
+                  Today’s Appointment Queue ({todayAppts.length})
+                </h3>
+                <span className="text-xs text-slate-500">
+                  {todayAppts.filter((a) => a.queue_status === "waiting").length} Checked in & waiting
+                </span>
+              </div>
+
+              {loadingQueue ? (
+                <div className="p-8 text-center text-xs text-slate-400">
+                  Refreshing live queue...
+                </div>
+              ) : todayAppts.length === 0 ? (
+                <div className="rounded-2xl border border-dashed border-slate-200 p-8 text-center text-xs text-slate-400">
+                  No appointments scheduled for today.
+                </div>
+              ) : (
+                <div className="divide-y divide-slate-100 rounded-2xl border border-slate-200/80 overflow-hidden">
+                  {todayAppts.map((appt) => {
+                    const badge = getQueueStatusBadge(appt.queue_status);
+                    const isCheckedIn = appt.queue_status === "waiting";
+                    const isInConsultation = appt.queue_status === "in_consultation";
+                    const isBooked = !appt.queue_status || appt.queue_status === "booked";
+
+                    return (
+                      <div
+                        key={appt.id}
+                        className={`p-4 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 transition ${
+                          isInConsultation
+                            ? "bg-purple-50/70"
+                            : isCheckedIn
+                            ? "bg-emerald-50/40"
+                            : "bg-white hover:bg-slate-50/80"
+                        }`}
+                      >
+                        <div className="flex items-center gap-3.5">
+                          <span className="h-10 w-10 rounded-xl bg-slate-100 flex items-center justify-center font-mono font-bold text-slate-800 text-sm border border-slate-200 shrink-0">
+                            #{appt.token_number || "—"}
+                          </span>
+                          <div>
+                            <div className="flex items-center gap-2">
+                              <span className="font-bold text-slate-900 text-sm">
+                                {appt.patient_name}
+                              </span>
+                              <span className={`rounded-md border px-2 py-0.5 text-xs font-bold ${badge.badgeClass}`}>
+                                {badge.label}
+                              </span>
+                            </div>
+                            <div className="flex items-center gap-2 text-xs text-slate-500 mt-0.5">
+                              <span>🕒 {formatTime(appt.appointment_time)}</span>
+                              <span>•</span>
+                              <span>📞 {appt.patient_phone}</span>
+                              {appt.check_in_time && (
+                                <>
+                                  <span>•</span>
+                                  <span className="text-emerald-700 font-semibold">
+                                    Arrived: {formatTime(appt.check_in_time.split("T")[1]?.slice(0, 5) || "")}
+                                  </span>
+                                </>
+                              )}
+                            </div>
+                          </div>
+                        </div>
+
+                        {/* Row Action: Manual Check-In if patient is at desk */}
+                        {isBooked && appt.status !== "cancelled" && (
+                          <button
+                            type="button"
+                            onClick={() => handleManualCheckIn(appt.id)}
+                            disabled={queueActionLoading}
+                            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 px-3 py-1.5 text-xs font-bold transition cursor-pointer self-start sm:self-auto disabled:opacity-50"
+                          >
+                            <span>✓ Check In Patient</span>
+                          </button>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+
+          </div>
+        )}
+
+        {/* ======================================
+            TAB 2: PATIENT APPOINTMENTS ROSTER
+        ======================================= */}
+        {activeTab === "appointments" && (
+          <div className="space-y-6">
+
+            {/* Filter Pills */}
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                onClick={() => setApptFilter("all")}
+                className={`px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+                  apptFilter === "all"
+                    ? "bg-[#0F766E] text-white shadow-xs"
+                    : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-50"
+                }`}
+              >
+                All ({appointments.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setApptFilter("pending")}
+                className={`px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+                  apptFilter === "pending"
+                    ? "bg-amber-500 text-white shadow-xs"
+                    : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-50"
+                }`}
+              >
+                Pending Review ({pendingAppointments.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setApptFilter("upcoming")}
+                className={`px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+                  apptFilter === "upcoming"
+                    ? "bg-teal-700 text-white shadow-xs"
+                    : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-50"
+                }`}
+              >
+                Upcoming Confirmed ({upcomingAppointments.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setApptFilter("completed")}
+                className={`px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+                  apptFilter === "completed"
+                    ? "bg-emerald-600 text-white shadow-xs"
+                    : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-50"
+                }`}
+              >
+                Completed ({completedAppointments.length})
+              </button>
+              <button
+                type="button"
+                onClick={() => setApptFilter("cancelled")}
+                className={`px-4 py-2 rounded-xl text-xs font-bold transition cursor-pointer ${
+                  apptFilter === "cancelled"
+                    ? "bg-rose-600 text-white shadow-xs"
+                    : "bg-white border border-slate-200 text-slate-600 hover:bg-slate-50"
+                }`}
+              >
+                Cancelled ({cancelledAppointments.length})
+              </button>
+            </div>
+
+            {/* Error Banner */}
+            {error && (
+              <div className="rounded-xl border border-rose-200 bg-rose-50 p-4 text-xs font-semibold text-rose-700">
+                {error}
+              </div>
+            )}
+
+            {/* Empty State */}
+            {!error && filteredAppointments.length === 0 && (
+              <div className="rounded-3xl border border-slate-200/80 bg-white p-12 text-center shadow-sm">
+                <div className="h-14 w-14 mx-auto rounded-2xl bg-teal-50 text-[#0F766E] flex items-center justify-center mb-3">
+                  <IconCalendar className="w-6 h-6" />
+                </div>
+                <h3 className="text-base font-bold text-[#1E293B]">No appointments found</h3>
+                <p className="text-xs text-slate-500 mt-1">
+                  There are no appointments matching the selected filter.
+                </p>
+              </div>
+            )}
+
+            {/* Appointments Card Grid */}
             <div className="space-y-4">
-
-              {availability.map((item) => {
-
-                const day = days.find(
-                  (day) =>
-                    day.value === item.day_of_week
-                );
+              {filteredAppointments.map((appointment) => {
+                const isFuture = isAppointmentInFuture(appointment);
+                const isToday = isTodayAppt(appointment);
 
                 return (
                   <div
-                    key={item.day_of_week}
-                    className={`rounded-xl border p-4 transition ${
-                      item.is_available
-                        ? "border-blue-200 bg-blue-50/50"
-                        : "border-gray-200 bg-gray-50"
-                    }`}
+                    key={appointment.id}
+                    className="rounded-2xl border border-slate-200/80 bg-white p-5 sm:p-6 shadow-2xs hover:shadow-sm transition"
                   >
-
-                    <div className="grid gap-4 md:grid-cols-[180px_1fr_1fr] md:items-center">
-
-                      {/* Day */}
-
-                      <div className="flex items-center gap-3">
-
-                        <input
-                          type="checkbox"
-                          checked={item.is_available}
-                          onChange={(e) =>
-                            updateScheduleDay(
-                              item.day_of_week,
-                              "is_available",
-                              e.target.checked
-                            )
-                          }
-                          className="h-5 w-5 cursor-pointer rounded border-gray-300 text-blue-600 focus:ring-blue-500"
-                        />
-
-                        <div>
-
-                          <p className="font-semibold text-gray-900">
-                            {day?.name}
-                          </p>
-
-                          <p className="text-xs text-gray-500">
-                            {item.is_available
-                              ? "Available"
-                              : "Unavailable"}
-                          </p>
-
+                    <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+                      
+                      {/* Patient & Booking Details */}
+                      <div className="flex items-start gap-4">
+                        <div className="h-12 w-12 rounded-2xl bg-teal-50 border border-teal-200/70 text-[#0F766E] flex items-center justify-center font-bold text-base shrink-0">
+                          {appointment.patient_name?.charAt(0)?.toUpperCase() || "P"}
                         </div>
 
+                        <div>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <h4 className="text-base font-bold text-[#1E293B]">
+                              {appointment.patient_name}
+                            </h4>
+                            <span
+                              className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold capitalize ${getStatusClass(
+                                appointment.status
+                              )}`}
+                            >
+                              {appointment.status}
+                            </span>
+                            {isToday && (
+                              <span className="rounded-full bg-teal-50 text-[#0F766E] border border-teal-200 px-2.5 py-0.5 text-[11px] font-bold">
+                                Scheduled Today
+                              </span>
+                            )}
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-y-1 gap-x-4 text-xs text-slate-500 mt-1.5">
+                            <span className="flex items-center gap-1 font-medium text-slate-700">
+                              <IconCalendar className="w-3.5 h-3.5 text-slate-400" />
+                              {formatDate(appointment.appointment_date)}
+                            </span>
+                            <span className="flex items-center gap-1 font-medium text-slate-700">
+                              <IconClock className="w-3.5 h-3.5 text-slate-400" />
+                              {formatTime(appointment.appointment_time)}
+                            </span>
+                            <span className="flex items-center gap-1">
+                              <IconPhone className="w-3.5 h-3.5 text-slate-400" />
+                              {appointment.patient_phone}
+                            </span>
+                          </div>
+
+                          {appointment.reason && (
+                            <p className="mt-2 text-xs text-slate-600 bg-slate-50 rounded-lg p-2.5 border border-slate-100 max-w-xl">
+                              <span className="font-semibold text-slate-700">Reason: </span>
+                              {appointment.reason}
+                            </p>
+                          )}
+                        </div>
                       </div>
 
-                      {/* Start Time */}
+                      {/* Action Controls */}
+                      <div className="flex flex-wrap items-center gap-2.5 self-start md:self-auto shrink-0 pt-2 md:pt-0">
+                        
+                        {/* Pending Actions */}
+                        {appointment.status === "pending" && (
+                          <>
+                            <button
+                              onClick={() => updateAppointmentStatus(appointment.id, "confirmed")}
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white px-4 py-2 text-xs font-bold shadow-2xs transition cursor-pointer"
+                            >
+                              <IconCheckCircle className="w-4 h-4" />
+                              <span>Confirm</span>
+                            </button>
+                            <button
+                              onClick={() => updateAppointmentStatus(appointment.id, "cancelled")}
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-rose-50 hover:bg-rose-100 text-rose-700 px-3.5 py-2 text-xs font-bold transition cursor-pointer"
+                            >
+                              <IconXCircle className="w-4 h-4" />
+                              <span>Decline</span>
+                            </button>
+                          </>
+                        )}
 
-                      <div>
+                        {/* Confirmed Actions */}
+                        {appointment.status === "confirmed" && (
+                          isFuture ? (
+                            <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3.5 py-2 text-xs font-bold text-emerald-800">
+                              ✓ Confirmed for {formatDate(appointment.appointment_date)}
+                            </div>
+                          ) : (
+                            <button
+                              onClick={() => updateAppointmentStatus(appointment.id, "completed")}
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white px-4 py-2 text-xs font-bold shadow-2xs transition cursor-pointer"
+                            >
+                              <IconCheckCircle className="w-4 h-4" />
+                              <span>Mark as Completed</span>
+                            </button>
+                          )
+                        )}
 
-                        <label className="mb-1 block text-xs font-medium text-gray-500">
-                          Start Time
-                        </label>
+                        {/* Completed Pill */}
+                        {appointment.status === "completed" && (
+                          <span className="inline-flex items-center gap-1.5 rounded-xl bg-teal-50 border border-teal-200/80 px-3.5 py-2 text-xs font-bold text-[#0F766E]">
+                            <IconCheckCircle className="w-4 h-4" />
+                            <span>Consultation Completed</span>
+                          </span>
+                        )}
 
-                        <input
-                          type="time"
-                          value={item.start_time}
-                          disabled={!item.is_available}
-                          onChange={(e) =>
-                            updateScheduleDay(
-                              item.day_of_week,
-                              "start_time",
-                              e.target.value
-                            )
-                          }
-                          className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:cursor-not-allowed disabled:bg-gray-100 disabled:text-gray-400"
-                        />
-
-                      </div>
-
-                      {/* End Time */}
-
-                      <div>
-
-                        <label className="mb-1 block text-xs font-medium text-gray-500">
-                          End Time
-                        </label>
-
-                        <input
-                          type="time"
-                          value={item.end_time}
-                          disabled={!item.is_available}
-                          onChange={(e) =>
-                            updateScheduleDay(
-                              item.day_of_week,
-                              "end_time",
-                              e.target.value
-                            )
-                          }
-                          className="w-full rounded-lg border border-gray-300 bg-white px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 disabled:cursor-not-allowed disabled:bg-gray-100 disabled:text-gray-400"
-                        />
+                        {/* Cancelled Pill */}
+                        {appointment.status === "cancelled" && (
+                          <span className="inline-flex items-center gap-1.5 rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2 text-xs font-bold text-rose-700">
+                            <IconXCircle className="w-4 h-4" />
+                            <span>Appointment Cancelled</span>
+                          </span>
+                        )}
 
                       </div>
 
                     </div>
-
                   </div>
                 );
               })}
-
             </div>
-          )}
-
-          {/* Save Schedule */}
-
-          {!loadingSchedule && (
-            <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
-
-              <p className="text-sm text-gray-500">
-                Only selected available days will be saved.
-              </p>
-
-              <button
-                onClick={saveAvailability}
-                disabled={savingSchedule}
-                className="rounded-lg bg-blue-600 px-6 py-3 text-sm font-semibold text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-blue-300"
-              >
-                {savingSchedule
-                  ? "Saving Schedule..."
-                  : "💾 Save Schedule"}
-              </button>
-
-            </div>
-          )}
-
-        </section>
-
-        {/* Appointment Error */}
-
-        {error && (
-          <div className="mb-5 rounded-xl border border-red-200 bg-red-50 p-4 text-red-600">
-            {error}
-          </div>
-        )}
-
-        {/* Appointment Heading */}
-
-        <h2 className="mb-4 text-xl font-bold text-gray-900">
-          Patient Appointments
-        </h2>
-
-        {/* No Appointments */}
-
-        {!error && appointments.length === 0 && (
-          <div className="rounded-2xl bg-white p-8 text-center shadow-sm">
-
-            <div className="mb-3 text-4xl">
-              📅
-            </div>
-
-            <p className="text-gray-500">
-              No appointments found.
-            </p>
 
           </div>
         )}
 
-        {/* Appointment Cards */}
-
-        <div className="space-y-4">
-
-          {appointments.map((appointment) => (
-
-            <div
-              key={appointment.id}
-              className="rounded-2xl bg-white p-6 shadow-sm"
-            >
-
-              {/* Information */}
-
-              <div className="grid gap-6 md:grid-cols-3">
-
-                {/* Patient */}
-
-                <div>
-
-                  <p className="text-sm text-gray-500">
-                    Patient
-                  </p>
-
-                  <h3 className="mt-1 text-lg font-bold text-gray-900">
-                    {appointment.patient_name}
-                  </h3>
-
-                  <p className="mt-1 text-sm text-gray-500">
-                    📞 {appointment.patient_phone}
-                  </p>
-
+        {/* ======================================
+            TAB 3: WEEKLY PRACTICE SCHEDULE
+        ======================================= */}
+        {activeTab === "schedule" && (
+          <section className="rounded-3xl border border-slate-200/80 bg-white p-6 sm:p-8 shadow-sm">
+            <div className="mb-6 pb-4 border-b border-slate-100">
+              <div className="flex items-center gap-2.5">
+                <div className="h-8 w-8 rounded-lg bg-teal-50 text-[#0F766E] flex items-center justify-center">
+                  <IconCalendar className="w-4 h-4" />
                 </div>
-
-                {/* Appointment */}
-
-                <div>
-
-                  <p className="text-sm text-gray-500">
-                    Appointment
-                  </p>
-
-                  <p className="mt-1 font-semibold text-gray-900">
-                    📅{" "}
-                    {formatDate(
-                      appointment.appointment_date
-                    )}
-                  </p>
-
-                  <p className="mt-1 text-sm text-gray-600">
-                    🕐{" "}
-                    {formatTime(
-                      appointment.appointment_time
-                    )}
-                  </p>
-
-                </div>
-
-                {/* Status */}
-
-                <div>
-
-                  <p className="text-sm text-gray-500">
-                    Status
-                  </p>
-
-                  <span
-                    className={`mt-2 inline-block rounded-full px-3 py-1 text-sm font-semibold capitalize ${getStatusClass(
-                      appointment.status
-                    )}`}
-                  >
-                    {appointment.status}
-                  </span>
-
-                </div>
-
+                <h2 className="text-xl font-bold text-[#1E293B]">
+                  Weekly Clinic Consultation Hours
+                </h2>
               </div>
-
-              {/* Reason */}
-
-              {appointment.reason && (
-                <div className="mt-5 rounded-xl bg-gray-50 p-4">
-
-                  <p className="text-sm font-semibold text-gray-700">
-                    Reason
-                  </p>
-
-                  <p className="mt-1 text-sm text-gray-600">
-                    {appointment.reason}
-                  </p>
-
-                </div>
-              )}
-
-              {/* Pending Actions */}
-
-              {appointment.status === "pending" && (
-                <div className="mt-5 flex flex-wrap gap-3">
-
-                  <button
-                    onClick={() =>
-                      updateAppointmentStatus(
-                        appointment.id,
-                        "confirmed"
-                      )
-                    }
-                    className="rounded-lg bg-green-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-green-700"
-                  >
-                    ✅ Confirm Appointment
-                  </button>
-
-                  <button
-                    onClick={() =>
-                      updateAppointmentStatus(
-                        appointment.id,
-                        "cancelled"
-                      )
-                    }
-                    className="rounded-lg bg-red-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-red-700"
-                  >
-                    ❌ Cancel Appointment
-                  </button>
-
-                </div>
-              )}
-
-              {/* Confirmed Action */}
-
-              {appointment.status === "confirmed" && (
-                <div className="mt-5">
-
-                  <button
-                    onClick={() =>
-                      updateAppointmentStatus(
-                        appointment.id,
-                        "completed"
-                      )
-                    }
-                    className="rounded-lg bg-blue-600 px-5 py-2.5 text-sm font-semibold text-white hover:bg-blue-700"
-                  >
-                    ✅ Mark as Completed
-                  </button>
-
-                </div>
-              )}
-
-              {/* Completed */}
-
-              {appointment.status === "completed" && (
-                <div className="mt-5 rounded-lg bg-blue-50 p-3 text-sm font-medium text-blue-700">
-                  ✅ Appointment completed
-                </div>
-              )}
-
-              {/* Cancelled */}
-
-              {appointment.status === "cancelled" && (
-                <div className="mt-5 rounded-lg bg-red-50 p-3 text-sm font-medium text-red-700">
-                  ❌ Appointment cancelled
-                </div>
-              )}
-
+              <p className="text-xs text-slate-500 mt-1">
+                Define the days and timings when patients can schedule 30-minute appointments at your clinic.
+              </p>
             </div>
 
-          ))}
+            {/* Schedule Alerts */}
+            {scheduleError && (
+              <div className="mb-5 rounded-xl border border-rose-200 bg-rose-50 p-4 text-xs font-semibold text-rose-700">
+                ⚠️ {scheduleError}
+              </div>
+            )}
+            {scheduleMessage && (
+              <div className="mb-5 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-xs font-semibold text-emerald-800">
+                ✓ {scheduleMessage}
+              </div>
+            )}
 
-        </div>
+            {/* Schedule Rows */}
+            {loadingSchedule ? (
+              <div className="rounded-2xl bg-slate-50 p-10 text-center">
+                <div className="h-8 w-8 mx-auto animate-spin rounded-full border-4 border-teal-100 border-t-[#0F766E] mb-3" />
+                <p className="text-xs font-semibold text-slate-500">Loading your practice hours...</p>
+              </div>
+            ) : (
+              <div className="space-y-3">
+                {availability.map((item) => {
+                  const day = days.find((d) => d.value === item.day_of_week);
+
+                  return (
+                    <div
+                      key={item.day_of_week}
+                      className={`rounded-2xl border p-4 sm:p-5 transition ${
+                        item.is_available
+                          ? "border-teal-200 bg-teal-50/30"
+                          : "border-slate-200/80 bg-slate-50/50"
+                      }`}
+                    >
+                      <div className="grid gap-4 md:grid-cols-[200px_1fr_1fr] md:items-center">
+                        
+                        {/* Day Toggle */}
+                        <div className="flex items-center gap-3">
+                          <input
+                            type="checkbox"
+                            checked={item.is_available}
+                            onChange={(e) =>
+                              updateScheduleDay(item.day_of_week, "is_available", e.target.checked)
+                            }
+                            className="h-5 w-5 cursor-pointer rounded-md border-slate-300 text-[#0F766E] focus:ring-teal-500 accent-[#0F766E]"
+                          />
+                          <div>
+                            <p className="font-bold text-slate-900 text-sm">
+                              {day?.name}
+                            </p>
+                            <span className={`text-[11px] font-semibold ${item.is_available ? "text-[#0F766E]" : "text-slate-400"}`}>
+                              {item.is_available ? "Active Clinic Day" : "Off Day (Closed)"}
+                            </span>
+                          </div>
+                        </div>
+
+                        {/* Start Time */}
+                        <div>
+                          <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                            Start Consultation Time
+                          </label>
+                          <input
+                            type="time"
+                            value={item.start_time}
+                            disabled={!item.is_available}
+                            onChange={(e) =>
+                              updateScheduleDay(item.day_of_week, "start_time", e.target.value)
+                            }
+                            className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-800 focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-teal-100 disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed"
+                          />
+                        </div>
+
+                        {/* End Time */}
+                        <div>
+                          <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+                            End Consultation Time
+                          </label>
+                          <input
+                            type="time"
+                            value={item.end_time}
+                            disabled={!item.is_available}
+                            onChange={(e) =>
+                              updateScheduleDay(item.day_of_week, "end_time", e.target.value)
+                            }
+                            className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-800 focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-teal-100 disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed"
+                          />
+                        </div>
+
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+
+            {/* Save Button */}
+            {!loadingSchedule && (
+              <div className="mt-8 pt-6 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                <p className="text-xs text-slate-500">
+                  Patients will only be able to book slots on active clinic days within the designated consultation windows.
+                </p>
+
+                <button
+                  type="button"
+                  onClick={saveAvailability}
+                  disabled={savingSchedule}
+                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#0F766E] hover:bg-[#115E59] px-6 py-3 text-sm font-bold text-white shadow-md shadow-teal-700/20 transition cursor-pointer disabled:opacity-50"
+                >
+                  {savingSchedule ? (
+                    <>
+                      <div className="h-4 w-4 rounded-full border-2 border-white/30 border-t-white animate-spin" />
+                      <span>Saving Practice Hours...</span>
+                    </>
+                  ) : (
+                    <span>Save Practice Schedule</span>
+                  )}
+                </button>
+              </div>
+            )}
+          </section>
+        )}
 
       </div>
 

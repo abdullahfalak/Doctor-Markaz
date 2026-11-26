@@ -1,4 +1,4 @@
-﻿# Environment variables and secrets
+# Environment variables and secrets
 .env
 .env.*
 !.env.example
@@ -22,6 +22,7 @@ coverage/
 *.dump
 *.backup
 *.bak
+*.sql
 
 # Logs
 *.log
@@ -51,3 +52,4 @@ backend/reset-doctor-password.js
 backend/server-backup.js
 
 backend/reset-doctor-password.js
+.neon

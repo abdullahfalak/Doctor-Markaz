@@ -9,32 +9,79 @@ const multer = require("multer");
 const path = require("path");
 const fs = require("fs");
 const rateLimit = require("express-rate-limit");
+const cloudinary = require("cloudinary").v2;
 
 const createGuestRoutes = require("./guestRoutes");
 const createDoctorPaymentRoutes = require("./doctorPaymentRoutes");
 
+/* =========================
+   ENVIRONMENT CONFIGURATION
+========================= */
+
+// Deterministic environment precedence:
+// 1. Process environment (OS / hosting runtime / Vercel)
+// 2. backend/.env (local backend settings)
+// 3. root .env.local (root project settings, including Neon DATABASE_URL)
+const backendEnvPath = path.join(__dirname, ".env");
+if (fs.existsSync(backendEnvPath)) {
+  dotenv.config({ path: backendEnvPath });
+}
+
+const rootEnvLocalPath = path.join(__dirname, "..", ".env.local");
+if (fs.existsSync(rootEnvLocalPath)) {
+  dotenv.config({ path: rootEnvLocalPath });
+}
+
+/* =========================
+   STORAGE & CLOUDINARY SETUP
+========================= */
+
+const isProduction = process.env.NODE_ENV === "production";
+const hasCloudinary = Boolean(
+  process.env.CLOUDINARY_CLOUD_NAME &&
+  process.env.CLOUDINARY_API_KEY &&
+  process.env.CLOUDINARY_API_SECRET
+);
+
+// In production, log informational message if Cloudinary is not configured
+if (isProduction && !hasCloudinary) {
+  console.log(
+    "INFO: Cloudinary credentials not configured. Image uploads are disabled in this production deployment."
+  );
+}
+
+if (hasCloudinary) {
+  cloudinary.config({
+    cloud_name: process.env.CLOUDINARY_CLOUD_NAME,
+    api_key: process.env.CLOUDINARY_API_KEY,
+    api_secret: process.env.CLOUDINARY_API_SECRET,
+  });
+}
+
+// In production, do not create or write to the local uploads directory
 const UPLOAD_DIR = path.join(__dirname, "uploads");
-fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+if (!isProduction) {
+  fs.mkdirSync(UPLOAD_DIR, { recursive: true });
+}
 
-const storage = multer.diskStorage({
-  destination: function (req, file, cb) {
-    cb(null, UPLOAD_DIR);
-  },
-
-  filename: function (req, file, cb) {
-    const uniqueName =
-      Date.now() + "-" + Math.round(Math.random() * 1e9);
-
-    cb(null, uniqueName + path.extname(file.originalname));
-  },
-});
+// Dual-mode storage: memoryStorage for Cloudinary in production; diskStorage in development
+const storage = isProduction
+  ? multer.memoryStorage()
+  : multer.diskStorage({
+      destination: function (req, file, cb) {
+        cb(null, UPLOAD_DIR);
+      },
+      filename: function (req, file, cb) {
+        const uniqueName = Date.now() + "-" + Math.round(Math.random() * 1e9);
+        cb(null, uniqueName + path.extname(file.originalname));
+      },
+    });
 
 const upload = multer({
   storage: storage,
   limits: {
     fileSize: 5 * 1024 * 1024,
   },
-
   fileFilter: function (req, file, cb) {
     const allowedExtensions = new Set([
       ".jpg",
@@ -62,11 +109,28 @@ const upload = multer({
   },
 });
 
-dotenv.config();
-
 const app = express();
 
+// Trust Render's reverse proxy for accurate client IP identification in express-rate-limit
+app.set("trust proxy", 1);
+
 app.use("/uploads", express.static(UPLOAD_DIR));
+
+/* =========================
+   SAFE ERROR RESPONDER
+========================= */
+
+function sendServerError(res, clientMessage, error) {
+  console.error(`[Server Error] ${clientMessage}:`, error?.stack || error?.message || error);
+  const payload = {
+    success: false,
+    message: clientMessage,
+  };
+  if (process.env.NODE_ENV !== "production" && error?.message) {
+    payload.error = error.message;
+  }
+  return res.status(500).json(payload);
+}
 
 
 /* =========================
@@ -124,13 +188,25 @@ app.use("/api", generalLimiter);
    DATABASE
 ========================= */
 
-const pool = new Pool({
-  host: process.env.DB_HOST,
-  port: process.env.DB_PORT,
-  database: process.env.DB_NAME,
-  user: process.env.DB_USER,
-  password: process.env.DB_PASSWORD,
-});
+// Support Neon cloud database via DATABASE_URL with verified TLS,
+// while retaining seamless local PostgreSQL fallback when DATABASE_URL is absent.
+const poolConfig = process.env.DATABASE_URL
+  ? {
+      connectionString: process.env.DATABASE_URL,
+      ssl: true,
+      max: Number(process.env.DB_POOL_MAX || 10),
+      idleTimeoutMillis: 30000,
+      connectionTimeoutMillis: 10000,
+    }
+  : {
+      host: process.env.DB_HOST,
+      port: process.env.DB_PORT,
+      database: process.env.DB_NAME,
+      user: process.env.DB_USER,
+      password: process.env.DB_PASSWORD,
+    };
+
+const pool = new Pool(poolConfig);
 
 app.use("/api/guest", createGuestRoutes(pool));
 
@@ -215,13 +291,7 @@ app.get("/api/db-test", async (req, res) => {
       time: result.rows[0].now,
     });
   } catch (error) {
-    console.error("Database error:", error.message);
-
-    res.status(500).json({
-      success: false,
-      message: "Database connection failed",
-      error: error.message,
-    });
+    return sendServerError(res, "Database connection failed", error);
   }
 });
 
@@ -310,13 +380,7 @@ app.get("/api/doctors", async (req, res) => {
       doctors: result.rows,
     });
   } catch (error) {
-    console.error("Get doctors error:", error.message);
-
-    res.status(500).json({
-      success: false,
-      message: "Failed to get doctors",
-      error: error.message,
-    });
+    return sendServerError(res, "Failed to get doctors", error);
   }
 });
 
@@ -326,7 +390,7 @@ app.get("/api/doctors", async (req, res) => {
 
 app.get("/api/doctors/search", async (req, res) => {
   try {
-    const { area, specialization } = req.query;
+    const { area, specialization, name } = req.query;
 
     let query = `
       SELECT
@@ -354,13 +418,18 @@ app.get("/api/doctors/search", async (req, res) => {
 
     const values = [];
 
-    if (area) {
-      values.push(area);
+    if (typeof name === "string" && name.trim() !== "") {
+      values.push(`%${name.trim()}%`);
+      query += ` AND users.name ILIKE $${values.length}`;
+    }
+
+    if (typeof area === "string" && area.trim() !== "") {
+      values.push(area.trim());
       query += ` AND areas.name = $${values.length}`;
     }
 
-    if (specialization) {
-      values.push(specialization);
+    if (typeof specialization === "string" && specialization.trim() !== "") {
+      values.push(specialization.trim());
       query += ` AND specializations.name = $${values.length}`;
     }
 
@@ -374,13 +443,7 @@ app.get("/api/doctors/search", async (req, res) => {
       doctors: result.rows,
     });
   } catch (error) {
-    console.error("Search doctors error:", error.message);
-
-    res.status(500).json({
-      success: false,
-      message: "Failed to search doctors",
-      error: error.message,
-    });
+    return sendServerError(res, "Failed to search doctors", error);
   }
 });
 
@@ -432,13 +495,7 @@ app.get("/api/doctors/:id", async (req, res) => {
       doctor: result.rows[0],
     });
   } catch (error) {
-    console.error("Get doctor error:", error.message);
-
-    res.status(500).json({
-      success: false,
-      message: "Failed to get doctor",
-      error: error.message,
-    });
+    return sendServerError(res, "Failed to get doctor", error);
   }
 });/* =========================
    PUBLIC DOCTOR REVIEWS
@@ -800,13 +857,7 @@ app.post("/api/auth/register", async (req, res) => {
       user,
     });
   } catch (error) {
-    console.error("Register error:", error.message);
-
-    res.status(500).json({
-      success: false,
-      message: "Registration failed",
-      error: error.message,
-    });
+    return sendServerError(res, "Registration failed", error);
   }
 });
 
@@ -886,13 +937,7 @@ app.post("/api/auth/login", async (req, res) => {
       user,
     });
   } catch (error) {
-    console.error("Login error:", error.message);
-
-    res.status(500).json({
-      success: false,
-      message: "Login failed",
-      error: error.message,
-    });
+    return sendServerError(res, "Login failed", error);
   }
 });/* =========================
    CREATE APPOINTMENT
@@ -1025,18 +1070,18 @@ app.post(
         });
       }
 
-      // Serialize bookings for the same doctor/date/time.
+      // Serialize bookings for the same doctor and date to eliminate token/slot race conditions.
       await client.query(
         `SELECT pg_advisory_xact_lock(
            $1::integer,
-           hashtext($2 || ' ' || $3)
+           hashtext($2::text)
          )`,
-        [doctorId, appointment_date, appointment_time]
+        [doctorId, appointment_date]
       );
 
       // PostgreSQL DOW: Sunday = 0, Monday = 1, ..., Saturday = 6.
       const availabilityResult = await client.query(
-        `SELECT id
+        `SELECT id, start_time, end_time
          FROM doctor_availability
          WHERE doctor_id = $1
            AND day_of_week =
@@ -1080,7 +1125,47 @@ app.post(
         });
       }
 
-      // Create appointment.
+      // Calculate base token number based on doctor schedule slot order:
+      // Earlier appointment times receive lower base tokens (1, 2, 3, etc.).
+      const startTimeStr = availabilityResult.rows[0].start_time;
+      const [startH, startM] = startTimeStr.split(":").map(Number);
+      const [appH, appM] = appointment_time.split(":").map(Number);
+      const startMinutes = startH * 60 + startM;
+      const appMinutes = appH * 60 + appM;
+      const slotIndex = Math.max(1, Math.floor((appMinutes - startMinutes) / 30) + 1);
+
+      // Check all tokens previously assigned for this slot index on this date (including cancelled appointments).
+      // Option A: Base token is slotIndex (e.g. '1'). If previously cancelled, rebookings get '1-A', '1-B', etc.
+      const existingTokensRes = await client.query(
+        `SELECT token_number FROM appointments
+         WHERE doctor_id = $1
+           AND appointment_date = $2::date
+           AND (token_number = $3 OR token_number LIKE $4)`,
+        [doctorId, appointment_date, String(slotIndex), `${slotIndex}-%`]
+      );
+
+      const existingTokens = new Set(existingTokensRes.rows.map((r) => r.token_number));
+      let assignedToken = String(slotIndex);
+
+      if (existingTokens.has(assignedToken)) {
+        // Slot was previously cancelled and rebooked.
+        // Assign next available alphanumeric suffix: 1-A, 1-B, 1-C...
+        let suffixIndex = 0;
+        let candidateToken = "";
+        do {
+          let letters = "";
+          let n = suffixIndex;
+          while (n >= 0) {
+            letters = String.fromCharCode(65 + (n % 26)) + letters;
+            n = Math.floor(n / 26) - 1;
+          }
+          candidateToken = `${slotIndex}-${letters}`;
+          suffixIndex++;
+        } while (existingTokens.has(candidateToken));
+        assignedToken = candidateToken;
+      }
+
+      // Create appointment with token and queue status 'booked'.
       const result = await client.query(
         `INSERT INTO appointments (
            patient_id,
@@ -1088,18 +1173,23 @@ app.post(
            appointment_date,
            appointment_time,
            status,
-           reason
+           reason,
+           token_number,
+           queue_status
          )
-         VALUES ($1, $2, $3::date, $4::time, 'pending', $5)
+         VALUES ($1, $2, $3::date, $4::time, 'pending', $5, $6, 'booked')
          RETURNING id, patient_id, doctor_id,
-                   appointment_date, appointment_time,
-                   status, reason, created_at`,
+                   TO_CHAR(appointment_date, 'YYYY-MM-DD') AS appointment_date,
+                   appointment_time,
+                   (appointment_date = CURRENT_DATE) AS is_today,
+                   status, reason, token_number, queue_status, created_at`,
         [
           patientId,
           doctorId,
           appointment_date,
           appointment_time,
           reason || null,
+          assignedToken,
         ]
       );
 
@@ -1157,11 +1247,30 @@ app.get(
           doctors.address,
           doctors.profile_image,
           doctors.consultation_fee,
-          appointments.appointment_date,
+          TO_CHAR(appointments.appointment_date, 'YYYY-MM-DD') AS appointment_date,
           appointments.appointment_time,
+          (appointments.appointment_date = CURRENT_DATE) AS is_today,
           appointments.status,
           appointments.reason,
-          appointments.created_at
+          appointments.token_number,
+          appointments.queue_status,
+          appointments.check_in_time,
+          appointments.created_at,
+          COALESCE(ddq.is_clinic_open, FALSE) AS is_clinic_open,
+          ddq.current_serving_token,
+          (
+            SELECT COUNT(*)::integer
+            FROM appointments a2
+            WHERE a2.doctor_id = appointments.doctor_id
+              AND a2.appointment_date = appointments.appointment_date
+              AND a2.status IN ('pending', 'confirmed')
+              AND a2.queue_status = 'waiting'
+              AND a2.check_in_time IS NOT NULL
+              AND (
+                a2.appointment_time < appointments.appointment_time
+                OR (a2.appointment_time = appointments.appointment_time AND a2.token_number < appointments.token_number)
+              )
+          ) AS patients_ahead
         FROM appointments
         JOIN patients
           ON appointments.patient_id = patients.id
@@ -1170,10 +1279,12 @@ app.get(
         JOIN users
           ON doctors.user_id = users.id
         LEFT JOIN specializations
-          ON doctors.specialization_id =
-             specializations.id
+          ON doctors.specialization_id = specializations.id
         LEFT JOIN areas
           ON doctors.area_id = areas.id
+        LEFT JOIN doctor_daily_queues ddq
+          ON ddq.doctor_id = appointments.doctor_id
+         AND ddq.queue_date = appointments.appointment_date
         WHERE patients.user_id = $1
         ORDER BY
           appointments.appointment_date DESC,
@@ -1187,16 +1298,7 @@ app.get(
         appointments: result.rows,
       });
     } catch (error) {
-      console.error(
-        "My appointments error:",
-        error.message
-      );
-
-      res.status(500).json({
-        success: false,
-        message: "Failed to get appointments",
-        error: error.message,
-      });
+      return sendServerError(res, "Failed to get appointments", error);
     }
   }
 );
@@ -1235,30 +1337,56 @@ app.patch(
 
       const patientId = patientResult.rows[0].id;
 
-      // Only allow cancellation of pending or confirmed appointments.
-      const result = await pool.query(
-        `UPDATE appointments
-         SET status = 'cancelled'
-         WHERE id = $1
-           AND patient_id = $2
-           AND status IN ('pending', 'confirmed')
-         RETURNING *`,
-        [appointmentId, patientId]
-      );
+      // FIX 5: Atomic cancellation and daily queue reference cleanup
+      const client = await pool.connect();
+      try {
+        await client.query("BEGIN");
 
-      if (result.rows.length === 0) {
-        return res.status(404).json({
-          success: false,
-          message:
-            "Appointment not found or cannot be cancelled (already completed or cancelled).",
+        const result = await client.query(
+          `UPDATE appointments
+           SET status = 'cancelled',
+               queue_status = 'cancelled'
+           WHERE id = $1
+             AND patient_id = $2
+             AND status IN ('pending', 'confirmed')
+           RETURNING *`,
+          [appointmentId, patientId]
+        );
+
+        if (result.rows.length === 0) {
+          await client.query("ROLLBACK");
+          return res.status(404).json({
+            success: false,
+            message:
+              "Appointment not found or cannot be cancelled (already completed or cancelled).",
+          });
+        }
+
+        const cancelledAppt = result.rows[0];
+
+        // Safely clear matching current_appointment_id if this appointment was currently in consultation
+        await client.query(
+          `UPDATE doctor_daily_queues
+           SET current_appointment_id = NULL,
+               updated_at = CURRENT_TIMESTAMP
+           WHERE doctor_id = $1
+             AND current_appointment_id = $2`,
+          [cancelledAppt.doctor_id, cancelledAppt.id]
+        );
+
+        await client.query("COMMIT");
+
+        res.json({
+          success: true,
+          message: "Appointment cancelled successfully.",
+          appointment: cancelledAppt,
         });
+      } catch (err) {
+        await client.query("ROLLBACK").catch(() => {});
+        throw err;
+      } finally {
+        client.release();
       }
-
-      res.json({
-        success: true,
-        message: "Appointment cancelled successfully.",
-        appointment: result.rows[0],
-      });
     } catch (error) {
       console.error("Cancel appointment error:", error.message);
 
@@ -1321,9 +1449,14 @@ app.get(
           appointments.guest_name,
           appointments.guest_phone,
           appointments.booking_reference,
-          appointments.appointment_date,
+          TO_CHAR(appointments.appointment_date, 'YYYY-MM-DD') AS appointment_date,
+          (appointments.appointment_date = (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Karachi')::date) AS is_today,
+          (appointments.appointment_date > (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Karachi')::date) AS is_future,
           appointments.appointment_time,
           appointments.status,
+          appointments.queue_status,
+          appointments.token_number,
+          appointments.check_in_time,
           appointments.reason,
           appointments.created_at
         FROM appointments
@@ -1344,16 +1477,7 @@ app.get(
         appointments: result.rows,
       });
     } catch (error) {
-      console.error(
-        "Doctor appointments error:",
-        error.message
-      );
-
-      res.status(500).json({
-        success: false,
-        message: "Failed to get doctor appointments",
-        error: error.message,
-      });
+      return sendServerError(res, "Failed to get doctor appointments", error);
     }
   }
 );
@@ -1417,11 +1541,45 @@ app.patch(
 
       const doctorId = doctorResult.rows[0].id;
 
+      // Prevent future appointments from being marked as completed before their appointment date
+      if (status === "completed") {
+        const appointmentCheck = await pool.query(
+          `
+          SELECT
+            id,
+            appointment_date,
+            (appointment_date > (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Karachi')::date) AS is_future
+          FROM appointments
+          WHERE id = $1 AND doctor_id = $2
+          `,
+          [appointmentId, doctorId]
+        );
+
+        if (appointmentCheck.rows.length === 0) {
+          return res.status(404).json({
+            success: false,
+            message: "Appointment not found for this doctor",
+          });
+        }
+
+        if (appointmentCheck.rows[0].is_future) {
+          return res.status(400).json({
+            success: false,
+            message: "Cannot mark a future appointment as completed before its appointment date.",
+          });
+        }
+      }
+
       // Update only this doctor's appointment
       const result = await pool.query(
         `
         UPDATE appointments
-        SET status = $1
+        SET status = $1,
+            queue_status = CASE
+              WHEN $1::varchar = 'completed' THEN 'completed'
+              WHEN $1::varchar = 'cancelled' THEN 'cancelled'
+              ELSE queue_status
+            END
         WHERE id = $2
           AND doctor_id = $3
         RETURNING *
@@ -1434,6 +1592,15 @@ app.patch(
           success: false,
           message: "Appointment not found for this doctor",
         });
+      }
+
+      if (status === "completed" || status === "cancelled") {
+        await pool.query(
+          `UPDATE doctor_daily_queues
+           SET current_appointment_id = NULL
+           WHERE doctor_id = $1 AND current_appointment_id = $2`,
+          [doctorId, appointmentId]
+        );
       }
 
       return res.json({
@@ -1512,13 +1679,7 @@ app.get(
         },
       });
     } catch (error) {
-      console.error("Admin stats error:", error.message);
-
-      res.status(500).json({
-        success: false,
-        message: "Failed to get admin statistics",
-        error: error.message,
-      });
+      return sendServerError(res, "Failed to get admin statistics", error);
     }
   }
 );
@@ -1566,13 +1727,7 @@ app.get(
         doctors: result.rows,
       });
     } catch (error) {
-      console.error("Admin doctors error:", error.message);
-
-      res.status(500).json({
-        success: false,
-        message: "Failed to get doctors",
-        error: error.message,
-      });
+      return sendServerError(res, "Failed to get doctors", error);
     }
   }
 );
@@ -1798,15 +1953,8 @@ app.post(
         },
       });
     } catch (error) {
-      await client.query("ROLLBACK");
-
-      console.error("Admin add doctor error:", error.message);
-
-      res.status(500).json({
-        success: false,
-        message: "Failed to add doctor",
-        error: error.message,
-      });
+      await client.query("ROLLBACK").catch(() => {});
+      return sendServerError(res, "Failed to add doctor", error);
     } finally {
       client.release();
     }
@@ -2081,13 +2229,7 @@ app.patch(
         doctor: result.rows[0],
       });
     } catch (error) {
-      console.error("Verify doctor error:", error.message);
-
-      res.status(500).json({
-        success: false,
-        message: "Failed to verify doctor",
-        error: error.message,
-      });
+      return sendServerError(res, "Failed to verify doctor", error);
     }
   }
 );
@@ -2125,13 +2267,7 @@ app.patch(
         doctor: result.rows[0],
       });
     } catch (error) {
-      console.error("Unverify doctor error:", error.message);
-
-      res.status(500).json({
-        success: false,
-        message: "Failed to unverify doctor",
-        error: error.message,
-      });
+      return sendServerError(res, "Failed to unverify doctor", error);
     }
   }
 );
@@ -2340,13 +2476,7 @@ app.get(
         patients: result.rows,
       });
     } catch (error) {
-      console.error("Admin patients error:", error.message);
-
-      res.status(500).json({
-        success: false,
-        message: "Failed to get patients",
-        error: error.message,
-      });
+      return sendServerError(res, "Failed to get patients", error);
     }
   }
 );
@@ -2372,6 +2502,9 @@ app.get(
           appointments.appointment_date,
           appointments.appointment_time,
           appointments.status,
+          appointments.queue_status,
+          appointments.token_number,
+          appointments.check_in_time,
           appointments.reason,
           appointments.created_at
         FROM appointments
@@ -2393,13 +2526,7 @@ app.get(
         appointments: result.rows,
       });
     } catch (error) {
-      console.error("Admin appointments error:", error.message);
-
-      res.status(500).json({
-        success: false,
-        message: "Failed to get appointments",
-        error: error.message,
-      });
+      return sendServerError(res, "Failed to get appointments", error);
     }
   }
 );
@@ -2453,16 +2580,7 @@ app.patch(
         appointment: result.rows[0],
       });
     } catch (error) {
-      console.error(
-        "Admin appointment status error:",
-        error.message
-      );
-
-      res.status(500).json({
-        success: false,
-        message: "Failed to update appointment",
-        error: error.message,
-      });
+      return sendServerError(res, "Failed to update appointment", error);
     }
   }
 );
@@ -2488,16 +2606,7 @@ app.get(
         specializations: result.rows,
       });
     } catch (error) {
-      console.error(
-        "Admin specializations error:",
-        error.message
-      );
-
-      res.status(500).json({
-        success: false,
-        message: "Failed to get specializations",
-        error: error.message,
-      });
+      return sendServerError(res, "Failed to get specializations", error);
     }
   }
 );
@@ -2523,13 +2632,7 @@ app.get(
         areas: result.rows,
       });
     } catch (error) {
-      console.error("Admin areas error:", error.message);
-
-      res.status(500).json({
-        success: false,
-        message: "Failed to get areas",
-        error: error.message,
-      });
+      return sendServerError(res, "Failed to get areas", error);
     }
   }
 );
@@ -2840,16 +2943,7 @@ app.get(
         availability: result.rows,
       });
     } catch (error) {
-      console.error(
-        "Get doctor availability error:",
-        error.message
-      );
-
-      res.status(500).json({
-        success: false,
-        message: "Failed to get doctor availability",
-        error: error.message,
-      });
+      return sendServerError(res, "Failed to get doctor availability", error);
     }
   }
 );
@@ -3032,17 +3126,7 @@ app.put(
         await client.query("ROLLBACK").catch(() => {});
       }
 
-      console.error(
-        "Save doctor availability error:",
-        error.message
-      );
-
-      res.status(500).json({
-        success: false,
-        message:
-          "Failed to save doctor availability",
-        error: error.message,
-      });
+      return sendServerError(res, "Failed to save doctor availability", error);
     } finally {
       if (client) client.release();
     }
@@ -3212,7 +3296,290 @@ app.get(
       });
     }
   }
-);/* =========================
+);
+
+/* =========================
+   PUBLIC ALTERNATIVE DOCTORS
+   Recommend nearby verified doctors with the same specialization
+   who have genuinely free slots on the requested date.
+========================= */
+
+app.get("/api/doctors/:id/alternatives", async (req, res) => {
+  try {
+    const doctorId = Number(req.params.id);
+    const { date } = req.query;
+
+    // 1. Validate Doctor ID
+    if (!Number.isInteger(doctorId) || doctorId <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid doctor ID. Must be a positive integer.",
+      });
+    }
+
+    // 2. Validate Date Format (YYYY-MM-DD)
+    if (!date || typeof date !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(date.trim())) {
+      return res.status(400).json({
+        success: false,
+        message: "Appointment date is required in YYYY-MM-DD format.",
+      });
+    }
+
+    const appointmentDate = date.trim();
+
+    // 3. Validate Calendar Date (e.g. reject impossible dates like Feb 31)
+    const [year, month, day] = appointmentDate.split("-").map(Number);
+    const parsedDate = new Date(Date.UTC(year, month - 1, day));
+    if (
+      parsedDate.getUTCFullYear() !== year ||
+      parsedDate.getUTCMonth() !== month - 1 ||
+      parsedDate.getUTCDate() !== day
+    ) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid calendar date.",
+      });
+    }
+
+    // 4. Reject Past Dates using Pakistan Time (Asia/Karachi)
+    const dateCheck = await pool.query(
+      `SELECT
+        $1::date >= (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Karachi')::date AS is_future_or_today,
+        $1::date = (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Karachi')::date AS is_today,
+        TO_CHAR(CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Karachi', 'HH24:MI:SS') AS current_time_pkt,
+        EXTRACT(DOW FROM $1::date)::integer AS day_of_week`,
+      [appointmentDate]
+    );
+
+    if (!dateCheck.rows[0].is_future_or_today) {
+      return res.status(400).json({
+        success: false,
+        message: "Please select today or a future date.",
+      });
+    }
+
+    const { is_today, current_time_pkt, day_of_week } = dateCheck.rows[0];
+
+    // 5. Find the Preferred Doctor
+    const doctorResult = await pool.query(
+      `SELECT
+        d.id,
+        u.name,
+        d.specialization_id,
+        s.name AS specialization,
+        d.area_id,
+        a.name AS area,
+        a.latitude,
+        a.longitude,
+        d.is_verified
+      FROM doctors d
+      JOIN users u ON d.user_id = u.id
+      LEFT JOIN specializations s ON d.specialization_id = s.id
+      LEFT JOIN areas a ON d.area_id = a.id
+      WHERE d.id = $1`,
+      [doctorId]
+    );
+
+    if (doctorResult.rows.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: "Doctor not found.",
+      });
+    }
+
+    const preferredDoctor = doctorResult.rows[0];
+
+    if (!preferredDoctor.is_verified) {
+      return res.status(404).json({
+        success: false,
+        message: "Doctor is not verified.",
+      });
+    }
+
+    if (!preferredDoctor.specialization_id) {
+      return res.status(400).json({
+        success: false,
+        message: "Doctor does not have a specialization assigned.",
+      });
+    }
+
+    if (preferredDoctor.latitude == null || preferredDoctor.longitude == null) {
+      return res.status(400).json({
+        success: false,
+        message: "Doctor area coordinates are not configured.",
+      });
+    }
+
+    // 6. Query Candidate Alternative Doctors with same specialization (excluding preferred doctor)
+    // Haversine formula calculates area-centroid distance in kilometers
+    const candidatesResult = await pool.query(
+      `SELECT
+        d.id,
+        u.name,
+        s.name AS specialization,
+        a.name AS area,
+        d.area_id,
+        d.consultation_fee,
+        d.profile_image,
+        ROUND(
+          (6371.0 * 2 * asin(
+            sqrt(
+              power(sin(radians((a.latitude - $2::numeric) / 2)), 2) +
+              cos(radians($2::numeric)) * cos(radians(a.latitude)) *
+              power(sin(radians((a.longitude - $3::numeric) / 2)), 2)
+            )
+          ))::numeric,
+          1
+        ) AS distance_km
+      FROM doctors d
+      JOIN users u ON d.user_id = u.id
+      LEFT JOIN specializations s ON d.specialization_id = s.id
+      LEFT JOIN areas a ON d.area_id = a.id
+      WHERE d.id != $1
+        AND d.specialization_id = $4
+        AND d.is_verified = TRUE
+        AND a.latitude IS NOT NULL
+        AND a.longitude IS NOT NULL
+      ORDER BY distance_km ASC, d.consultation_fee ASC, d.id ASC`,
+      [
+        preferredDoctor.id,
+        preferredDoctor.latitude,
+        preferredDoctor.longitude,
+        preferredDoctor.specialization_id,
+      ]
+    );
+
+    // 7. Check availability for each candidate on requested date
+    const alternatives = [];
+
+    for (const cand of candidatesResult.rows) {
+      // Find active schedule for this day of the week
+      const scheduleResult = await pool.query(
+        `SELECT start_time, end_time, is_available
+         FROM doctor_availability
+         WHERE doctor_id = $1
+           AND day_of_week = $2
+           AND is_available = TRUE
+         ORDER BY start_time ASC`,
+        [cand.id, day_of_week]
+      );
+
+      if (scheduleResult.rows.length === 0) {
+        // Not scheduled to work on this day of week
+        continue;
+      }
+
+      // Generate all 30-minute slots across the doctor's schedule for this day
+      const candidateSlots = [];
+      for (const sched of scheduleResult.rows) {
+        const [startH, startM] = sched.start_time.split(":").map(Number);
+        const [endH, endM] = sched.end_time.split(":").map(Number);
+
+        let currentMinutes = startH * 60 + startM;
+        const endMinutes = endH * 60 + endM;
+
+        while (currentMinutes < endMinutes) {
+          const hh = String(Math.floor(currentMinutes / 60)).padStart(2, "0");
+          const mm = String(currentMinutes % 60).padStart(2, "0");
+          candidateSlots.push(`${hh}:${mm}`);
+          currentMinutes += 30;
+        }
+      }
+
+      if (candidateSlots.length === 0) continue;
+
+      // Query already booked slots on this date
+      const bookedResult = await pool.query(
+        `SELECT TO_CHAR(appointment_time, 'HH24:MI') AS appointment_time
+         FROM appointments
+         WHERE doctor_id = $1
+           AND appointment_date = $2::date
+           AND status IN ('pending', 'confirmed')`,
+        [cand.id, appointmentDate]
+      );
+
+      const bookedSet = new Set(bookedResult.rows.map((r) => r.appointment_time));
+
+      // Filter for genuinely free slots
+      // If appointmentDate is today, slots at or before current Pakistan time cannot be booked
+      const freeSlots = candidateSlots.filter((slot) => {
+        if (bookedSet.has(slot)) return false;
+        if (is_today && slot <= current_time_pkt.slice(0, 5)) return false;
+        return true;
+      });
+
+      // Requirement 9: Only recommend doctors with at least one genuinely free 30-minute slot
+      if (freeSlots.length === 0) {
+        continue;
+      }
+
+      const isSameArea = Number(cand.area_id) === Number(preferredDoctor.area_id);
+      const distNum = isSameArea ? 0 : Number(cand.distance_km);
+
+      alternatives.push({
+        id: cand.id,
+        name: cand.name,
+        specialization: cand.specialization,
+        area: cand.area,
+        consultation_fee: cand.consultation_fee,
+        profile_image: cand.profile_image,
+        distance_km: distNum,
+        distance_display: isSameArea ? "Same Area" : `${cand.distance_km} km`,
+        is_same_area: isSameArea,
+        availability: {
+          date: appointmentDate,
+          day_of_week,
+          start_time: scheduleResult.rows[0].start_time.slice(0, 5),
+          end_time: scheduleResult.rows[scheduleResult.rows.length - 1].end_time.slice(0, 5),
+          total_slots: candidateSlots.length,
+          booked_slots_count: bookedSet.size,
+          free_slots_count: freeSlots.length,
+          next_available_slot: freeSlots[0],
+          available_slots: freeSlots,
+        },
+      });
+    }
+
+    // Sort by: available doctors (all filtered are available), then distance ascending, then consultation fee ascending
+    alternatives.sort((a, b) => {
+      if (a.distance_km !== b.distance_km) {
+        return a.distance_km - b.distance_km;
+      }
+      return Number(a.consultation_fee) - Number(b.consultation_fee);
+    });
+
+    // Requirement 12: Return a clear message when no matching alternative is available
+    const message =
+      alternatives.length > 0
+        ? `Found ${alternatives.length} nearby alternative doctor${
+            alternatives.length > 1 ? "s" : ""
+          } with available slots.`
+        : "No alternative doctors found with available slots for the selected date and specialization.";
+
+    return res.json({
+      success: true,
+      message,
+      preferred_doctor: {
+        id: preferredDoctor.id,
+        name: preferredDoctor.name,
+        specialization: preferredDoctor.specialization,
+        area: preferredDoctor.area,
+      },
+      date: appointmentDate,
+      count: alternatives.length,
+      alternatives,
+    });
+  } catch (error) {
+    console.error("Alternative doctors error:", error.message);
+
+    return res.status(500).json({
+      success: false,
+      message: "Failed to find alternative doctors.",
+    });
+  }
+});
+
+/* =========================
    ADMIN IMAGE UPLOAD
 ========================= */
 
@@ -3220,8 +3587,18 @@ app.post(
   "/api/admin/upload-image",
   authenticateToken,
   authenticateAdmin,
+  (req, res, next) => {
+    if (isProduction && !hasCloudinary) {
+      return res.status(503).json({
+        success: false,
+        message:
+          "Image uploads are temporarily disabled in this production deployment.",
+      });
+    }
+    next();
+  },
   upload.single("image"),
-  (req, res) => {
+  async (req, res) => {
     try {
       if (!req.file) {
         return res.status(400).json({
@@ -3230,7 +3607,32 @@ app.post(
         });
       }
 
-      const imageUrl = `/uploads/${req.file.filename}`;
+      let imageUrl;
+
+      if (hasCloudinary) {
+        // Production / Cloudinary mode: stream in-memory buffer directly to Cloudinary CDN
+        const uploadResult = await new Promise((resolve, reject) => {
+          const stream = cloudinary.uploader.upload_stream(
+            {
+              folder: "doctor-markaz/doctors",
+              resource_type: "image",
+              transformation: [
+                { width: 500, height: 500, crop: "limit", quality: "auto", fetch_format: "auto" },
+              ],
+            },
+            (error, result) => {
+              if (error) return reject(error);
+              resolve(result);
+            }
+          );
+          stream.end(req.file.buffer);
+        });
+
+        imageUrl = uploadResult.secure_url;
+      } else {
+        // Development mode: local disk storage URL
+        imageUrl = `/uploads/${req.file.filename}`;
+      }
 
       res.json({
         success: true,
@@ -3238,18 +3640,693 @@ app.post(
         imageUrl,
       });
     } catch (error) {
-      console.error(
-        "Image upload error:",
-        error.message
-      );
-
-      res.status(500).json({
-        success: false,
-        message: "Image upload failed.",
-      });
+      return sendServerError(res, "Image upload failed.", error);
     }
   }
 );
+
+/* ==========================================================================
+   TASK 5: LIVE DOCTOR AVAILABILITY & CLINIC QUEUE SYSTEM
+   ========================================================================== */
+
+/* 1. Patient Self Check-In */
+app.patch("/api/appointments/:id/check-in", authenticateToken, async (req, res) => {
+  try {
+    if (req.user.role !== "patient") {
+      return res.status(403).json({ success: false, message: "Only patients can check in." });
+    }
+    const appointmentId = Number(req.params.id);
+    if (!Number.isInteger(appointmentId) || appointmentId <= 0) {
+      return res.status(400).json({ success: false, message: "Invalid appointment ID." });
+    }
+
+    const patientRes = await pool.query(
+      `SELECT id FROM patients WHERE user_id = $1`,
+      [req.user.id]
+    );
+    if (patientRes.rows.length === 0) {
+      return res.status(404).json({ success: false, message: "Patient profile not found." });
+    }
+    const patientId = patientRes.rows[0].id;
+
+    // Check appointment belongs to this patient and check if date is today
+    const apptRes = await pool.query(
+      `SELECT id, doctor_id, appointment_date, appointment_time, status, queue_status, token_number,
+              (appointment_date = CURRENT_DATE) AS is_today
+       FROM appointments
+       WHERE id = $1 AND patient_id = $2`,
+      [appointmentId, patientId]
+    );
+
+    if (apptRes.rows.length === 0) {
+      return res.status(404).json({ success: false, message: "Appointment not found." });
+    }
+
+    const appt = apptRes.rows[0];
+
+    if (!appt.is_today) {
+      return res.status(400).json({
+        success: false,
+        message: "You can only check in on the day of your appointment.",
+      });
+    }
+
+    if (appt.status === "cancelled" || appt.queue_status === "cancelled") {
+      return res.status(400).json({ success: false, message: "Cannot check in for a cancelled appointment." });
+    }
+    if (appt.status === "completed" || appt.queue_status === "completed") {
+      return res.status(400).json({ success: false, message: "Appointment is already completed." });
+    }
+    if (appt.queue_status === "skipped") {
+      return res.status(400).json({
+        success: false,
+        message:
+          "Your appointment was marked as skipped (no-show). Please speak with clinic staff to be checked in.",
+      });
+    }
+    if (appt.queue_status === "waiting") {
+      return res.json({
+        success: true,
+        message: "You are already checked in and waiting in the queue.",
+        appointment: appt,
+      });
+    }
+
+    const updateRes = await pool.query(
+      `UPDATE appointments
+       SET queue_status = 'waiting',
+           check_in_time = CURRENT_TIMESTAMP
+       WHERE id = $1
+       RETURNING id, doctor_id, appointment_date, appointment_time, status, queue_status, token_number, check_in_time`,
+      [appointmentId]
+    );
+
+    return res.json({
+      success: true,
+      message: "Check-in successful! You have joined the clinic queue.",
+      appointment: updateRes.rows[0],
+    });
+  } catch (error) {
+    console.error("Patient check-in error:", error);
+    return res.status(500).json({ success: false, message: "Failed to check in." });
+  }
+});
+
+/* 2. Public Live Queue & Next Available Slot */
+app.get("/api/doctors/:id/live-queue", async (req, res) => {
+  try {
+    const doctorId = Number(req.params.id);
+    if (!Number.isInteger(doctorId) || doctorId <= 0) {
+      return res.status(400).json({ success: false, message: "Invalid doctor ID." });
+    }
+
+    // Verify verified doctor
+    const docRes = await pool.query(
+      `SELECT id FROM doctors WHERE id = $1 AND is_verified = TRUE`,
+      [doctorId]
+    );
+    if (docRes.rows.length === 0) {
+      return res.status(404).json({ success: false, message: "Doctor not found or unverified." });
+    }
+
+    // Today's date and DOW
+    const dateQuery = await pool.query(
+      `SELECT CURRENT_DATE AS today, EXTRACT(DOW FROM CURRENT_DATE)::integer AS dow`
+    );
+    const today = dateQuery.rows[0].today;
+    const dow = dateQuery.rows[0].dow;
+
+    // Doctor availability today
+    const availToday = await pool.query(
+      `SELECT start_time, end_time, is_available
+       FROM doctor_availability
+       WHERE doctor_id = $1 AND day_of_week = $2 AND is_available = TRUE
+       ORDER BY start_time ASC
+       LIMIT 1`,
+      [doctorId, dow]
+    );
+    const todaySchedule = availToday.rows[0] || null;
+
+    // Daily queue record
+    const queueRes = await pool.query(
+      `SELECT is_clinic_open, current_serving_token, started_at, ended_at
+       FROM doctor_daily_queues
+       WHERE doctor_id = $1 AND queue_date = $2`,
+      [doctorId, today]
+    );
+    const isClinicOpen = queueRes.rows[0]?.is_clinic_open || false;
+    const currentServingToken = queueRes.rows[0]?.current_serving_token || null;
+
+    // Checked-in waiting patients
+    const waitingRes = await pool.query(
+      `SELECT COUNT(*)::integer AS count
+       FROM appointments
+       WHERE doctor_id = $1
+         AND appointment_date = $2
+         AND status IN ('pending', 'confirmed')
+         AND queue_status = 'waiting'
+         AND check_in_time IS NOT NULL`,
+      [doctorId, today]
+    );
+    const waitingCount = waitingRes.rows[0]?.count || 0;
+
+    // Total booked today
+    const totalBookedRes = await pool.query(
+      `SELECT COUNT(*)::integer AS count
+       FROM appointments
+       WHERE doctor_id = $1
+         AND appointment_date = $2
+         AND status IN ('pending', 'confirmed')`,
+      [doctorId, today]
+    );
+    const totalBooked = totalBookedRes.rows[0]?.count || 0;
+
+    // Total completed today
+    const completedRes = await pool.query(
+      `SELECT COUNT(*)::integer AS count
+       FROM appointments
+       WHERE doctor_id = $1
+         AND appointment_date = $2
+         AND queue_status = 'completed'`,
+      [doctorId, today]
+    );
+    const totalCompleted = completedRes.rows[0]?.count || 0;
+
+    // Next Available Slot across upcoming 7 days
+    const allAvail = await pool.query(
+      `SELECT day_of_week, start_time, end_time
+       FROM doctor_availability
+       WHERE doctor_id = $1 AND is_available = TRUE
+       ORDER BY day_of_week ASC, start_time ASC`,
+      [doctorId]
+    );
+
+    let nextAvailableSlot = null;
+    if (allAvail.rows.length > 0) {
+      for (let dayOffset = 0; dayOffset < 7; dayOffset++) {
+        const targetDateRes = await pool.query(
+          `SELECT (CURRENT_DATE + $1::integer) AS check_date,
+                  EXTRACT(DOW FROM (CURRENT_DATE + $1::integer))::integer AS check_dow,
+                  CURRENT_TIME AS now_time`,
+          [dayOffset]
+        );
+        const { check_date, check_dow, now_time } = targetDateRes.rows[0];
+        const dayAvail = allAvail.rows.find((a) => a.day_of_week === check_dow);
+
+        if (!dayAvail) continue;
+
+        const [startH, startM] = dayAvail.start_time.split(":").map(Number);
+        const [endH, endM] = dayAvail.end_time.split(":").map(Number);
+        let currM = startH * 60 + startM;
+        const endMinutes = endH * 60 + endM;
+
+        const bookedSlotsRes = await pool.query(
+          `SELECT TO_CHAR(appointment_time, 'HH24:MI') AS slot
+           FROM appointments
+           WHERE doctor_id = $1
+             AND appointment_date = $2::date
+             AND status IN ('pending', 'confirmed')`,
+          [doctorId, check_date]
+        );
+        const bookedSet = new Set(bookedSlotsRes.rows.map((r) => r.slot));
+
+        while (currM < endMinutes) {
+          const h = Math.floor(currM / 60);
+          const m = currM % 60;
+          const slotStr = `${String(h).padStart(2, "0")}:${String(m).padStart(2, "0")}`;
+
+          let isPast = false;
+          if (dayOffset === 0) {
+            const [nowH, nowM] = now_time.split(":").map(Number);
+            if (currM <= nowH * 60 + nowM) {
+              isPast = true;
+            }
+          }
+
+          if (!isPast && !bookedSet.has(slotStr)) {
+            const formattedDate = new Date(check_date).toISOString().split("T")[0];
+            nextAvailableSlot = {
+              date: formattedDate,
+              time: slotStr,
+              day_of_week: check_dow,
+            };
+            break;
+          }
+          currM += 30;
+        }
+
+        if (nextAvailableSlot) break;
+      }
+    }
+
+    return res.json({
+      success: true,
+      doctor_id: doctorId,
+      date: new Date(today).toISOString().split("T")[0],
+      is_clinic_open: isClinicOpen,
+      current_serving_token: currentServingToken,
+      waiting_count: waitingCount,
+      total_booked: totalBooked,
+      total_completed: totalCompleted,
+      today_schedule: todaySchedule,
+      next_available_slot: nextAvailableSlot,
+    });
+  } catch (error) {
+    console.error("Live queue public error:", error);
+    return res.status(500).json({ success: false, message: "Failed to get live queue data." });
+  }
+});
+
+/* 3. Doctor Dashboard: Get Today's Queue */
+app.get("/api/doctor/queue/today", authenticateToken, async (req, res) => {
+  try {
+    if (req.user.role !== "doctor") {
+      return res.status(403).json({ success: false, message: "Doctor access required." });
+    }
+
+    const docRes = await pool.query(`SELECT id FROM doctors WHERE user_id = $1`, [req.user.id]);
+    if (docRes.rows.length === 0) {
+      return res.status(404).json({ success: false, message: "Doctor profile not found." });
+    }
+    const doctorId = docRes.rows[0].id;
+
+    // Get today's queue session
+    let queueSessionRes = await pool.query(
+      `SELECT id, doctor_id, queue_date, is_clinic_open, current_serving_token, current_appointment_id, started_at, ended_at
+       FROM doctor_daily_queues
+       WHERE doctor_id = $1 AND queue_date = CURRENT_DATE`,
+      [doctorId]
+    );
+
+    let queueSession = queueSessionRes.rows[0] || {
+      doctor_id: doctorId,
+      queue_date: new Date().toISOString().split("T")[0],
+      is_clinic_open: false,
+      current_serving_token: null,
+      current_appointment_id: null,
+      started_at: null,
+      ended_at: null,
+    };
+
+    // Get today's appointments with patient names & phones
+    const apptsRes = await pool.query(
+      `SELECT
+         appointments.id,
+         appointments.patient_id,
+         COALESCE(users.name, appointments.guest_name) AS patient_name,
+         COALESCE(users.phone, appointments.guest_phone) AS patient_phone,
+         appointments.appointment_date,
+         appointments.appointment_time,
+         appointments.status,
+         appointments.queue_status,
+         appointments.token_number,
+         appointments.check_in_time,
+         appointments.reason
+       FROM appointments
+       LEFT JOIN patients ON appointments.patient_id = patients.id
+       LEFT JOIN users ON patients.user_id = users.id
+       WHERE appointments.doctor_id = $1
+         AND appointments.appointment_date = CURRENT_DATE
+       ORDER BY appointments.appointment_time ASC, appointments.token_number ASC`,
+      [doctorId]
+    );
+
+    // Get current serving patient details if active
+    let currentServing = null;
+    if (queueSession.current_appointment_id) {
+      currentServing = apptsRes.rows.find((a) => a.id === queueSession.current_appointment_id) || null;
+    }
+
+    return res.json({
+      success: true,
+      queue_session: queueSession,
+      current_serving: currentServing,
+      appointments: apptsRes.rows,
+    });
+  } catch (error) {
+    console.error("Doctor today queue error:", error);
+    return res.status(500).json({ success: false, message: "Failed to get today queue." });
+  }
+});
+
+/* 4. Doctor Dashboard: Start Clinic Session */
+app.post("/api/doctor/queue/start", authenticateToken, async (req, res) => {
+  try {
+    if (req.user.role !== "doctor") {
+      return res.status(403).json({ success: false, message: "Doctor access required." });
+    }
+
+    const docRes = await pool.query(`SELECT id FROM doctors WHERE user_id = $1`, [req.user.id]);
+    if (docRes.rows.length === 0) {
+      return res.status(404).json({ success: false, message: "Doctor profile not found." });
+    }
+    const doctorId = docRes.rows[0].id;
+
+    const sessionRes = await pool.query(
+      `INSERT INTO doctor_daily_queues (doctor_id, queue_date, is_clinic_open, started_at, updated_at)
+       VALUES ($1, CURRENT_DATE, TRUE, CURRENT_TIMESTAMP, CURRENT_TIMESTAMP)
+       ON CONFLICT (doctor_id, queue_date)
+       DO UPDATE SET is_clinic_open = TRUE,
+                     started_at = COALESCE(doctor_daily_queues.started_at, CURRENT_TIMESTAMP),
+                     ended_at = NULL,
+                     updated_at = CURRENT_TIMESTAMP
+       RETURNING *`,
+      [doctorId]
+    );
+
+    return res.json({
+      success: true,
+      message: "Clinic session started successfully.",
+      queue_session: sessionRes.rows[0],
+    });
+  } catch (error) {
+    console.error("Doctor start queue error:", error);
+    return res.status(500).json({ success: false, message: "Failed to start clinic session." });
+  }
+});
+
+/* 5. Doctor Dashboard: End Clinic Session */
+app.post("/api/doctor/queue/end", authenticateToken, async (req, res) => {
+  try {
+    if (req.user.role !== "doctor") {
+      return res.status(403).json({ success: false, message: "Doctor access required." });
+    }
+
+    const docRes = await pool.query(`SELECT id FROM doctors WHERE user_id = $1`, [req.user.id]);
+    if (docRes.rows.length === 0) {
+      return res.status(404).json({ success: false, message: "Doctor profile not found." });
+    }
+    const doctorId = docRes.rows[0].id;
+
+    // FIX 4: Reject session termination if a consultation is currently in progress
+    const activeConsultation = await pool.query(
+      `SELECT id, token_number
+       FROM appointments
+       WHERE doctor_id = $1
+         AND appointment_date = CURRENT_DATE
+         AND queue_status = 'in_consultation'
+       LIMIT 1`,
+      [doctorId]
+    );
+
+    if (activeConsultation.rows.length > 0) {
+      return res.status(409).json({
+        success: false,
+        message: `Cannot end clinic session while a consultation is in progress (Token #${activeConsultation.rows[0].token_number}). Please complete or skip this patient first.`,
+      });
+    }
+
+    const sessionRes = await pool.query(
+      `UPDATE doctor_daily_queues
+       SET is_clinic_open = FALSE,
+           current_appointment_id = NULL,
+           ended_at = CURRENT_TIMESTAMP,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE doctor_id = $1 AND queue_date = CURRENT_DATE
+       RETURNING *`,
+      [doctorId]
+    );
+
+    return res.json({
+      success: true,
+      message: "Clinic session ended.",
+      queue_session: sessionRes.rows[0] || null,
+    });
+  } catch (error) {
+    console.error("Doctor end queue error:", error);
+    return res.status(500).json({ success: false, message: "Failed to end clinic session." });
+  }
+});
+
+/* 6. Doctor Dashboard: Call Next Patient */
+app.patch("/api/doctor/queue/call-next", authenticateToken, async (req, res) => {
+  const client = await pool.connect();
+  try {
+    if (req.user.role !== "doctor") {
+      return res.status(403).json({ success: false, message: "Doctor access required." });
+    }
+
+    const docRes = await client.query(`SELECT id FROM doctors WHERE user_id = $1`, [req.user.id]);
+    if (docRes.rows.length === 0) {
+      return res.status(404).json({ success: false, message: "Doctor profile not found." });
+    }
+    const doctorId = docRes.rows[0].id;
+
+    await client.query("BEGIN");
+
+    // Check clinic session is active
+    const sessionRes = await client.query(
+      `SELECT * FROM doctor_daily_queues
+       WHERE doctor_id = $1 AND queue_date = CURRENT_DATE
+       FOR UPDATE`,
+      [doctorId]
+    );
+
+    if (sessionRes.rows.length === 0 || !sessionRes.rows[0].is_clinic_open) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({
+        success: false,
+        message: "Please start the clinic session before calling patients.",
+      });
+    }
+
+    // FIX 2: Validate whether a consultation is currently active
+    const activeConsultation = await client.query(
+      `SELECT appointments.id, appointments.token_number, appointments.appointment_time,
+              COALESCE(users.name, appointments.guest_name) AS patient_name
+       FROM appointments
+       LEFT JOIN patients ON appointments.patient_id = patients.id
+       LEFT JOIN users ON patients.user_id = users.id
+       WHERE appointments.doctor_id = $1 AND appointments.appointment_date = CURRENT_DATE AND appointments.queue_status = 'in_consultation'
+       LIMIT 1`,
+      [doctorId]
+    );
+
+    if (activeConsultation.rows.length > 0) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({
+        success: false,
+        message: `A consultation is already in progress for Token #${activeConsultation.rows[0].token_number} (${activeConsultation.rows[0].patient_name}). Please complete or skip this patient before calling the next patient.`,
+        current_serving: activeConsultation.rows[0],
+      });
+    }
+
+    // Find the next checked-in waiting patient ordered by scheduled appointment time and token
+    const nextApptRes = await client.query(
+      `SELECT
+         appointments.id,
+         appointments.patient_id,
+         COALESCE(users.name, appointments.guest_name) AS patient_name,
+         COALESCE(users.phone, appointments.guest_phone) AS patient_phone,
+         appointments.appointment_date,
+         appointments.appointment_time,
+         appointments.status,
+         appointments.queue_status,
+         appointments.token_number,
+         appointments.check_in_time,
+         appointments.reason
+       FROM appointments
+       LEFT JOIN patients ON appointments.patient_id = patients.id
+       LEFT JOIN users ON patients.user_id = users.id
+       WHERE appointments.doctor_id = $1
+         AND appointments.appointment_date = CURRENT_DATE
+         AND appointments.status IN ('pending', 'confirmed')
+         AND appointments.queue_status = 'waiting'
+         AND appointments.check_in_time IS NOT NULL
+       ORDER BY appointments.appointment_time ASC, appointments.token_number ASC
+       LIMIT 1
+       FOR UPDATE OF appointments`,
+      [doctorId]
+    );
+
+    if (nextApptRes.rows.length === 0) {
+      // No more waiting patients
+      await client.query(
+        `UPDATE doctor_daily_queues
+         SET current_appointment_id = NULL,
+             updated_at = CURRENT_TIMESTAMP
+         WHERE doctor_id = $1 AND queue_date = CURRENT_DATE`,
+        [doctorId]
+      );
+      await client.query("COMMIT");
+
+      return res.json({
+        success: true,
+        message: "No more checked-in patients waiting in queue.",
+        current_serving: null,
+      });
+    }
+
+    const nextPatient = nextApptRes.rows[0];
+
+    // Set next patient to 'in_consultation'
+    await client.query(
+      `UPDATE appointments
+       SET queue_status = 'in_consultation',
+           status = 'confirmed'
+       WHERE id = $1`,
+      [nextPatient.id]
+    );
+
+    // Update queue session
+    const updatedSessionRes = await client.query(
+      `UPDATE doctor_daily_queues
+       SET current_serving_token = $1,
+           current_appointment_id = $2,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE doctor_id = $3 AND queue_date = CURRENT_DATE
+       RETURNING *`,
+      [nextPatient.token_number, nextPatient.id, doctorId]
+    );
+
+    await client.query("COMMIT");
+
+    nextPatient.queue_status = "in_consultation";
+    nextPatient.status = "confirmed";
+
+    return res.json({
+      success: true,
+      message: `Now serving Token #${nextPatient.token_number} (${nextPatient.patient_name})`,
+      current_serving: nextPatient,
+      queue_session: updatedSessionRes.rows[0],
+    });
+  } catch (error) {
+    await client.query("ROLLBACK").catch(() => {});
+    console.error("Call next patient error:", error);
+    return res.status(500).json({ success: false, message: "Failed to call next patient." });
+  } finally {
+    client.release();
+  }
+});
+
+/* 7. Doctor Dashboard: Mark Consultation Completed */
+app.patch("/api/doctor/queue/complete-current", authenticateToken, async (req, res) => {
+  try {
+    if (req.user.role !== "doctor") {
+      return res.status(403).json({ success: false, message: "Doctor access required." });
+    }
+
+    const docRes = await pool.query(`SELECT id FROM doctors WHERE user_id = $1`, [req.user.id]);
+    if (docRes.rows.length === 0) {
+      return res.status(404).json({ success: false, message: "Doctor profile not found." });
+    }
+    const doctorId = docRes.rows[0].id;
+
+    // Complete in_consultation appointment
+    const updateAppt = await pool.query(
+      `UPDATE appointments
+       SET queue_status = 'completed', status = 'completed'
+       WHERE doctor_id = $1 AND appointment_date = CURRENT_DATE AND queue_status = 'in_consultation'
+       RETURNING id, token_number`,
+      [doctorId]
+    );
+
+    await pool.query(
+      `UPDATE doctor_daily_queues
+       SET current_appointment_id = NULL,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE doctor_id = $1 AND queue_date = CURRENT_DATE`,
+      [doctorId]
+    );
+
+    return res.json({
+      success: true,
+      message: "Consultation marked as completed.",
+      completed_appointment: updateAppt.rows[0] || null,
+    });
+  } catch (error) {
+    console.error("Complete current consultation error:", error);
+    return res.status(500).json({ success: false, message: "Failed to complete consultation." });
+  }
+});
+
+/* 8. Doctor Dashboard: Skip Current Patient (No-Show) */
+app.patch("/api/doctor/queue/skip-current", authenticateToken, async (req, res) => {
+  try {
+    if (req.user.role !== "doctor") {
+      return res.status(403).json({ success: false, message: "Doctor access required." });
+    }
+
+    const docRes = await pool.query(`SELECT id FROM doctors WHERE user_id = $1`, [req.user.id]);
+    if (docRes.rows.length === 0) {
+      return res.status(404).json({ success: false, message: "Doctor profile not found." });
+    }
+    const doctorId = docRes.rows[0].id;
+
+    const updateAppt = await pool.query(
+      `UPDATE appointments
+       SET queue_status = 'skipped'
+       WHERE doctor_id = $1 AND appointment_date = CURRENT_DATE AND queue_status = 'in_consultation'
+       RETURNING id, token_number`,
+      [doctorId]
+    );
+
+    await pool.query(
+      `UPDATE doctor_daily_queues
+       SET current_appointment_id = NULL,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE doctor_id = $1 AND queue_date = CURRENT_DATE`,
+      [doctorId]
+    );
+
+    return res.json({
+      success: true,
+      message: "Patient marked as skipped (no-show).",
+      skipped_appointment: updateAppt.rows[0] || null,
+    });
+  } catch (error) {
+    console.error("Skip current patient error:", error);
+    return res.status(500).json({ success: false, message: "Failed to skip patient." });
+  }
+});
+
+/* 9. Doctor/Staff Manual Check-in for Arrived Patient */
+app.patch("/api/doctor/appointments/:id/check-in", authenticateToken, async (req, res) => {
+  try {
+    if (req.user.role !== "doctor") {
+      return res.status(403).json({ success: false, message: "Doctor access required." });
+    }
+
+    const appointmentId = Number(req.params.id);
+    if (!Number.isInteger(appointmentId) || appointmentId <= 0) {
+      return res.status(400).json({ success: false, message: "Invalid appointment ID." });
+    }
+
+    const docRes = await pool.query(`SELECT id FROM doctors WHERE user_id = $1`, [req.user.id]);
+    if (docRes.rows.length === 0) {
+      return res.status(404).json({ success: false, message: "Doctor profile not found." });
+    }
+    const doctorId = docRes.rows[0].id;
+
+    const result = await pool.query(
+      `UPDATE appointments
+       SET queue_status = 'waiting',
+           check_in_time = CURRENT_TIMESTAMP
+       WHERE id = $1
+         AND doctor_id = $2
+         AND appointment_date = CURRENT_DATE
+         AND status IN ('pending', 'confirmed')
+       RETURNING id, doctor_id, token_number, queue_status, check_in_time`,
+      [appointmentId, doctorId]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: "Active appointment for today not found for this doctor.",
+      });
+    }
+
+    return res.json({
+      success: true,
+      message: `Patient with Token #${result.rows[0].token_number} checked in successfully.`,
+      appointment: result.rows[0],
+    });
+  } catch (error) {
+    console.error("Doctor manual check-in error:", error);
+    return res.status(500).json({ success: false, message: "Failed to check in patient." });
+  }
+});
 
 /* =========================
    START SERVER
@@ -3257,8 +4334,6 @@ app.post(
 
 const PORT = process.env.PORT || 5000;
 
-app.listen(PORT, () => {
-  console.log(
-    `Doctor Markaz Backend running on http://localhost:${PORT}`
-  );
+app.listen(PORT, "0.0.0.0", () => {
+  console.log(`Doctor Markaz Backend running on port ${PORT}`);
 });

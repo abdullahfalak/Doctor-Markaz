@@ -1141,9 +1141,9 @@ export default function AdminDashboard() {
                     <tr key={doctor.id} className="border-t hover:bg-gray-50">
                       <td className="px-6 py-4">
                         <div className="flex items-center gap-3">
-                          {doctor.profile_image ? (
+                          {getImageUrl(doctor.profile_image) ? (
                             <img
-                              src={getImageUrl(doctor.profile_image) ?? ""}
+                              src={getImageUrl(doctor.profile_image)!}
                               alt={doctor.name}
                               className="h-11 w-11 rounded-full border object-cover"
                             />
