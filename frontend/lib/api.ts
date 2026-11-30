@@ -3,7 +3,8 @@
  * All API calls go through this file — no hardcoded URLs elsewhere.
  */
 
-export const API_URL = process.env.NEXT_PUBLIC_API_URL as string;
+const rawApiUrl = process.env.NEXT_PUBLIC_API_URL || "https://doctor-markaz.vercel.app";
+export const API_URL = rawApiUrl.replace(/\/+$/, "");
 
 /**
  * Build a full image URL from a relative server path, CDN URL, or preview URI.

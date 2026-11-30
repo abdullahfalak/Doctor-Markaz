@@ -137,18 +137,51 @@ function sendServerError(res, clientMessage, error) {
    CORS
 ========================= */
 
-const allowedOrigins = process.env.ALLOWED_ORIGINS
-  ? process.env.ALLOWED_ORIGINS.split(",").map((o) => o.trim())
-  : ["http://localhost:3000", "http://localhost:3001"];
+const defaultAllowedOrigins = [
+  "http://localhost:3000",
+  "http://localhost:3001",
+  "https://doctor-markaz-cz73.vercel.app",
+  "https://doctor-markaz.vercel.app",
+];
+
+const envAllowedOrigins = process.env.ALLOWED_ORIGINS
+  ? process.env.ALLOWED_ORIGINS.split(",").map((o) => o.trim()).filter(Boolean)
+  : [];
+
+const allowedOrigins = Array.from(new Set([...defaultAllowedOrigins, ...envAllowedOrigins]));
 
 app.use(
   cors({
     origin: function (origin, callback) {
-      if (!origin) return callback(null, true);
-      if (allowedOrigins.includes(origin)) return callback(null, true);
-      callback(new Error("Not allowed by CORS"));
+      // Allow requests with no origin (e.g. server-to-server, curl, mobile apps)
+      if (!origin) {
+        return callback(null, true);
+      }
+
+      // Check explicit allowed origins list
+      if (allowedOrigins.includes(origin)) {
+        return callback(null, true);
+      }
+
+      // Allow any Vercel deployment of Doctor Markaz (production, preview, branch URLs)
+      if (/^https:\/\/doctor-markaz(-[a-z0-9-]+)?\.vercel\.app$/.test(origin)) {
+        return callback(null, true);
+      }
+
+      // In development, allow any local port
+      if (!isProduction && /^http:\/\/localhost(:\d+)?$/.test(origin)) {
+        return callback(null, true);
+      }
+
+      // Gracefully reject unauthorized origin without throwing unhandled 500 error
+      console.warn(`[CORS] Request rejected for origin: ${origin}`);
+      return callback(null, false);
     },
     credentials: true,
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
+    allowedHeaders: ["Content-Type", "Authorization", "X-Requested-With", "Accept"],
+    exposedHeaders: ["Content-Range", "X-Content-Range"],
+    maxAge: 86400,
   })
 );
 
@@ -188,27 +221,62 @@ app.use("/api", generalLimiter);
    DATABASE
 ========================= */
 
-// Support Neon cloud database via DATABASE_URL with verified TLS,
-// while retaining seamless local PostgreSQL fallback when DATABASE_URL is absent.
-const poolConfig = process.env.DATABASE_URL
-  ? {
-    connectionString: process.env.DATABASE_URL,
+// Support Neon cloud database via DATABASE_URL or discrete variables,
+// while retaining seamless local PostgreSQL fallback.
+const rawDatabaseUrl = process.env.DATABASE_URL
+  ? process.env.DATABASE_URL.trim().replace(/^["']|["']$/g, "")
+  : null;
+
+let poolConfig;
+
+if (rawDatabaseUrl) {
+  poolConfig = {
+    connectionString: rawDatabaseUrl,
     ssl: {
       rejectUnauthorized: false,
     },
     max: Number(process.env.DB_POOL_MAX || 10),
     idleTimeoutMillis: 30000,
     connectionTimeoutMillis: 10000,
-  }
-  : {
-    host: process.env.DB_HOST,
-    port: process.env.DB_PORT,
-    database: process.env.DB_NAME,
-    user: process.env.DB_USER,
-    password: process.env.DB_PASSWORD,
   };
+} else if (process.env.DB_HOST) {
+  const host = process.env.DB_HOST.trim();
+  const isRemoteHost =
+    host.includes("neon.tech") ||
+    host.includes("aws") ||
+    process.env.DB_SSL === "true" ||
+    isProduction;
+
+  poolConfig = {
+    host,
+    port: Number(process.env.DB_PORT || 5432),
+    database: process.env.DB_NAME ? process.env.DB_NAME.trim() : "neondb",
+    user: process.env.DB_USER ? process.env.DB_USER.trim() : undefined,
+    password: process.env.DB_PASSWORD
+      ? process.env.DB_PASSWORD.trim().replace(/^["']|["']$/g, "")
+      : undefined,
+    ...(isRemoteHost ? { ssl: { rejectUnauthorized: false } } : {}),
+    max: Number(process.env.DB_POOL_MAX || 10),
+    idleTimeoutMillis: 30000,
+    connectionTimeoutMillis: 10000,
+  };
+} else {
+  if (isProduction) {
+    console.warn("WARNING: Neither DATABASE_URL nor DB_HOST is configured in production environment!");
+  }
+  poolConfig = {
+    host: "127.0.0.1",
+    port: 5432,
+    database: "doctor_markaz",
+  };
+}
 
 const pool = new Pool(poolConfig);
+
+// Handle idle connection errors gracefully so the process does not terminate
+pool.on("error", (err) => {
+  console.error("Unexpected error on idle database client:", err.message);
+});
 
 app.use("/api/guest", createGuestRoutes(pool));
 
@@ -284,16 +352,31 @@ app.get("/", (req, res) => {
 ========================= */
 
 app.get("/api/db-test", async (req, res) => {
+  const configSource = rawDatabaseUrl
+    ? "DATABASE_URL"
+    : (process.env.DB_HOST ? `DB_HOST (${process.env.DB_HOST.trim().split(".")[0]})` : "LOCAL_FALLBACK");
+
   try {
-    const result = await pool.query("SELECT NOW()");
+    const result = await pool.query(
+      "SELECT NOW() as now, current_database() as db, current_user as db_user"
+    );
 
     res.json({
       success: true,
       message: "Doctor Markaz database connected successfully!",
+      configSource,
+      database: result.rows[0].db,
+      dbUser: result.rows[0].db_user,
       time: result.rows[0].now,
     });
   } catch (error) {
-    return sendServerError(res, "Database connection failed", error);
+    console.error("Database connection test error:", error.message);
+    return res.status(500).json({
+      success: false,
+      message: "Database connection failed",
+      configSource,
+      error: error.message,
+    });
   }
 });
 
