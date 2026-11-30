@@ -221,10 +221,20 @@ app.use("/api", generalLimiter);
    DATABASE
 ========================= */
 
-// Support Neon cloud database via DATABASE_URL or discrete variables,
+// Support Neon cloud database via DATABASE_URL, POSTGRES_URL, or discrete variables,
 // while retaining seamless local PostgreSQL fallback.
-const rawDatabaseUrl = process.env.DATABASE_URL
-  ? process.env.DATABASE_URL.trim().replace(/^["']|["']$/g, "")
+const rawDatabaseUrl = (
+  process.env.DATABASE_URL ||
+  process.env.POSTGRES_URL ||
+  process.env.POSTGRES_PRISMA_URL ||
+  process.env.NEON_DATABASE_URL
+)
+  ? (
+    process.env.DATABASE_URL ||
+    process.env.POSTGRES_URL ||
+    process.env.POSTGRES_PRISMA_URL ||
+    process.env.NEON_DATABASE_URL
+  ).trim().replace(/^["']|["']$/g, "")
   : null;
 
 let poolConfig;
