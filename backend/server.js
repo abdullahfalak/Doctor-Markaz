@@ -68,14 +68,14 @@ if (!isProduction) {
 const storage = isProduction
   ? multer.memoryStorage()
   : multer.diskStorage({
-      destination: function (req, file, cb) {
-        cb(null, UPLOAD_DIR);
-      },
-      filename: function (req, file, cb) {
-        const uniqueName = Date.now() + "-" + Math.round(Math.random() * 1e9);
-        cb(null, uniqueName + path.extname(file.originalname));
-      },
-    });
+    destination: function (req, file, cb) {
+      cb(null, UPLOAD_DIR);
+    },
+    filename: function (req, file, cb) {
+      const uniqueName = Date.now() + "-" + Math.round(Math.random() * 1e9);
+      cb(null, uniqueName + path.extname(file.originalname));
+    },
+  });
 
 const upload = multer({
   storage: storage,
@@ -192,19 +192,21 @@ app.use("/api", generalLimiter);
 // while retaining seamless local PostgreSQL fallback when DATABASE_URL is absent.
 const poolConfig = process.env.DATABASE_URL
   ? {
-      connectionString: process.env.DATABASE_URL,
-      ssl: true,
-      max: Number(process.env.DB_POOL_MAX || 10),
-      idleTimeoutMillis: 30000,
-      connectionTimeoutMillis: 10000,
-    }
+    connectionString: process.env.DATABASE_URL,
+    ssl: {
+      rejectUnauthorized: false,
+    },
+    max: Number(process.env.DB_POOL_MAX || 10),
+    idleTimeoutMillis: 30000,
+    connectionTimeoutMillis: 10000,
+  }
   : {
-      host: process.env.DB_HOST,
-      port: process.env.DB_PORT,
-      database: process.env.DB_NAME,
-      user: process.env.DB_USER,
-      password: process.env.DB_PASSWORD,
-    };
+    host: process.env.DB_HOST,
+    port: process.env.DB_PORT,
+    database: process.env.DB_NAME,
+    user: process.env.DB_USER,
+    password: process.env.DB_PASSWORD,
+  };
 
 const pool = new Pool(poolConfig);
 
@@ -1202,7 +1204,7 @@ app.post(
       });
     } catch (error) {
       if (client) {
-        await client.query("ROLLBACK").catch(() => {});
+        await client.query("ROLLBACK").catch(() => { });
       }
 
       console.error("Create appointment error:", error);
@@ -1382,7 +1384,7 @@ app.patch(
           appointment: cancelledAppt,
         });
       } catch (err) {
-        await client.query("ROLLBACK").catch(() => {});
+        await client.query("ROLLBACK").catch(() => { });
         throw err;
       } finally {
         client.release();
@@ -1838,8 +1840,8 @@ app.post(
 
       const doctorExperience =
         experience === undefined ||
-        experience === null ||
-        experience === ""
+          experience === null ||
+          experience === ""
           ? 0
           : Number(experience);
 
@@ -1855,8 +1857,8 @@ app.post(
 
       const doctorFee =
         consultation_fee === undefined ||
-        consultation_fee === null ||
-        consultation_fee === ""
+          consultation_fee === null ||
+          consultation_fee === ""
           ? 0
           : Number(consultation_fee);
 
@@ -1953,7 +1955,7 @@ app.post(
         },
       });
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => {});
+      await client.query("ROLLBACK").catch(() => { });
       return sendServerError(res, "Failed to add doctor", error);
     } finally {
       client.release();
@@ -2084,8 +2086,8 @@ app.put(
 
       const doctorExperience =
         experience === "" ||
-        experience === undefined ||
-        experience === null
+          experience === undefined ||
+          experience === null
           ? 0
           : Number(experience);
 
@@ -2102,8 +2104,8 @@ app.put(
 
       const doctorFee =
         consultation_fee === "" ||
-        consultation_fee === undefined ||
-        consultation_fee === null
+          consultation_fee === undefined ||
+          consultation_fee === null
           ? 0
           : Number(consultation_fee);
 
@@ -2431,7 +2433,7 @@ app.delete(
         deleted_doctor_id: doctorId,
       });
     } catch (error) {
-      await client.query("ROLLBACK").catch(() => {});
+      await client.query("ROLLBACK").catch(() => { });
 
       console.error("Delete doctor error:", error.message);
 
@@ -3123,7 +3125,7 @@ app.put(
       });
     } catch (error) {
       if (client && transactionStarted) {
-        await client.query("ROLLBACK").catch(() => {});
+        await client.query("ROLLBACK").catch(() => { });
       }
 
       return sendServerError(res, "Failed to save doctor availability", error);
@@ -3551,9 +3553,8 @@ app.get("/api/doctors/:id/alternatives", async (req, res) => {
     // Requirement 12: Return a clear message when no matching alternative is available
     const message =
       alternatives.length > 0
-        ? `Found ${alternatives.length} nearby alternative doctor${
-            alternatives.length > 1 ? "s" : ""
-          } with available slots.`
+        ? `Found ${alternatives.length} nearby alternative doctor${alternatives.length > 1 ? "s" : ""
+        } with available slots.`
         : "No alternative doctors found with available slots for the selected date and specialization.";
 
     return res.json({
@@ -4191,7 +4192,7 @@ app.patch("/api/doctor/queue/call-next", authenticateToken, async (req, res) => 
       queue_session: updatedSessionRes.rows[0],
     });
   } catch (error) {
-    await client.query("ROLLBACK").catch(() => {});
+    await client.query("ROLLBACK").catch(() => { });
     console.error("Call next patient error:", error);
     return res.status(500).json({ success: false, message: "Failed to call next patient." });
   } finally {
