@@ -2,9 +2,7 @@
 
 import { useEffect, useState, useMemo } from "react";
 import Link from "next/link";
-import { getImageUrl } from "@/lib/api";
-
-const API_URL = process.env.NEXT_PUBLIC_API_URL;
+import { API_URL, getImageUrl } from "@/lib/api";
 
 type Doctor = {
   id: number;
@@ -34,6 +32,22 @@ type Area = {
 // ==========================================
 // Professional SVG Icons (No external dependencies)
 // ==========================================
+
+function IconMenu({ className = "w-6 h-6" }: { className?: string }) {
+  return (
+    <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+      <path strokeLinecap="round" strokeLinejoin="round" d="M3.75 6.75h16.5M3.75 12h16.5m-16.5 5.25h16.5" />
+    </svg>
+  );
+}
+
+function IconX({ className = "w-6 h-6" }: { className?: string }) {
+  return (
+    <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+      <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+    </svg>
+  );
+}
 
 function IconSearch({ className = "w-5 h-5" }: { className?: string }) {
   return (
@@ -175,6 +189,7 @@ export default function HomePage() {
 
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   const [dashboardPath, setDashboardPath] = useState("/dashboard");
+  const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
 
   // ==========================================
   // Load Areas, Specializations & Login Status
@@ -346,25 +361,25 @@ export default function HomePage() {
       ======================================= */}
       <header className="bg-white/95 backdrop-blur-md border-b border-slate-200/80 sticky top-0 z-50">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8">
-          <div className="flex items-center justify-between h-20">
+          <div className="flex items-center justify-between h-16 sm:h-20">
 
             {/* Brand Logo */}
-            <Link href="/" className="flex items-center gap-3 group">
-              <div className="h-11 w-11 rounded-xl bg-gradient-to-tr from-[#0F766E] to-[#14B8A6] flex items-center justify-center text-white shadow-md shadow-teal-700/20 group-hover:scale-105 transition-transform">
-                <IconCrossMed className="w-6 h-6" />
+            <Link href="/" className="flex items-center gap-2.5 sm:gap-3 group shrink-0">
+              <div className="h-9 w-9 sm:h-11 sm:w-11 rounded-xl bg-gradient-to-tr from-[#0F766E] to-[#14B8A6] flex items-center justify-center text-white shadow-md shadow-teal-700/20 group-hover:scale-105 transition-transform">
+                <IconCrossMed className="w-5 h-5 sm:w-6 sm:h-6" />
               </div>
               <div>
-                <span className="text-xl sm:text-2xl font-extrabold text-[#1E293B] tracking-tight block leading-none">
+                <span className="text-lg sm:text-2xl font-extrabold text-[#1E293B] tracking-tight block leading-none">
                   Doctor <span className="text-[#0F766E]">Markaz</span>
                 </span>
-                <span className="text-[11px] font-semibold text-slate-400 uppercase tracking-widest block mt-1">
+                <span className="text-[9px] sm:text-[11px] font-semibold text-slate-400 uppercase tracking-widest block mt-0.5 sm:mt-1">
                   KPK Healthcare Portal
                 </span>
               </div>
             </Link>
 
-            {/* Center Navigation Links */}
-            <nav className="hidden md:flex items-center gap-8">
+            {/* Center Navigation Links (Desktop) */}
+            <nav className="hidden md:flex items-center gap-6 lg:gap-8">
               <Link
                 href="#specializations-section"
                 className="text-sm font-semibold text-slate-600 hover:text-[#0F766E] transition-colors"
@@ -392,12 +407,12 @@ export default function HomePage() {
             </nav>
 
             {/* Right Action Buttons */}
-            <div className="flex items-center gap-3">
+            <div className="flex items-center gap-2 sm:gap-3">
               {isLoggedIn ? (
                 <>
                   <Link
                     href={dashboardPath}
-                    className="inline-flex items-center gap-2 rounded-xl bg-teal-50 border border-teal-200/70 px-4 py-2.5 text-sm font-semibold text-[#0F766E] hover:bg-teal-100 transition"
+                    className="hidden sm:inline-flex items-center gap-2 rounded-xl bg-teal-50 border border-teal-200/70 px-4 py-2.5 text-xs sm:text-sm font-semibold text-[#0F766E] hover:bg-teal-100 transition"
                   >
                     <span>My Dashboard</span>
                     <span className="h-2 w-2 rounded-full bg-[#0F766E] animate-pulse"></span>
@@ -405,7 +420,7 @@ export default function HomePage() {
                   <button
                     type="button"
                     onClick={handleLogout}
-                    className="rounded-xl border border-rose-200 px-3.5 py-2.5 text-sm font-semibold text-rose-600 hover:bg-rose-50 transition"
+                    className="hidden sm:inline-flex rounded-xl border border-rose-200 px-3.5 py-2.5 text-xs sm:text-sm font-semibold text-rose-600 hover:bg-rose-50 transition cursor-pointer"
                   >
                     Logout
                   </button>
@@ -414,22 +429,119 @@ export default function HomePage() {
                 <>
                   <Link
                     href="/login"
-                    className="hidden sm:inline-flex text-sm font-semibold text-slate-700 hover:text-[#0F766E] px-3 py-2 transition"
+                    className="hidden md:inline-flex text-sm font-semibold text-slate-700 hover:text-[#0F766E] px-3 py-2 transition"
                   >
                     Doctor Login
                   </Link>
                   <Link
                     href="/login"
-                    className="inline-flex items-center justify-center rounded-xl bg-[#0F766E] hover:bg-[#115E59] px-5 py-2.5 text-sm font-semibold text-white shadow-sm hover:shadow-md transition active:scale-95"
+                    className="inline-flex items-center justify-center rounded-xl bg-[#0F766E] hover:bg-[#115E59] px-3.5 py-2 sm:px-5 sm:py-2.5 text-xs sm:text-sm font-semibold text-white shadow-sm hover:shadow-md transition active:scale-95"
                   >
-                    Sign In / Register
+                    Sign In
                   </Link>
                 </>
               )}
+
+              {/* Mobile Hamburger Toggle Button */}
+              <button
+                type="button"
+                onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
+                className="md:hidden inline-flex items-center justify-center p-2 rounded-xl text-slate-700 hover:text-[#0F766E] hover:bg-slate-100 transition focus:outline-none focus:ring-2 focus:ring-teal-500/20 cursor-pointer"
+                aria-label={mobileMenuOpen ? "Close navigation menu" : "Open navigation menu"}
+                aria-expanded={mobileMenuOpen}
+              >
+                {mobileMenuOpen ? (
+                  <IconX className="w-6 h-6 text-[#0F766E]" />
+                ) : (
+                  <IconMenu className="w-6 h-6" />
+                )}
+              </button>
             </div>
 
           </div>
         </div>
+
+        {/* Mobile Navigation Drawer */}
+        {mobileMenuOpen && (
+          <div className="md:hidden border-b border-slate-200 bg-white/98 backdrop-blur-lg px-4 pt-3 pb-6 shadow-xl">
+            <nav className="flex flex-col space-y-2 pt-1">
+              <Link
+                href="#specializations-section"
+                onClick={() => setMobileMenuOpen(false)}
+                className="flex items-center justify-between rounded-xl px-4 py-3 text-sm font-semibold text-slate-700 hover:bg-teal-50 hover:text-[#0F766E] transition"
+              >
+                <span>Medical Specialties</span>
+                <span className="text-xs text-slate-400">→</span>
+              </Link>
+              <Link
+                href="#doctors-section"
+                onClick={() => setMobileMenuOpen(false)}
+                className="flex items-center justify-between rounded-xl px-4 py-3 text-sm font-semibold text-slate-700 hover:bg-teal-50 hover:text-[#0F766E] transition"
+              >
+                <span>Find Doctors</span>
+                <span className="text-xs text-slate-400">→</span>
+              </Link>
+              <Link
+                href="#how-it-works"
+                onClick={() => setMobileMenuOpen(false)}
+                className="flex items-center justify-between rounded-xl px-4 py-3 text-sm font-semibold text-slate-700 hover:bg-teal-50 hover:text-[#0F766E] transition"
+              >
+                <span>How It Works</span>
+                <span className="text-xs text-slate-400">→</span>
+              </Link>
+              <Link
+                href="#for-doctors"
+                onClick={() => setMobileMenuOpen(false)}
+                className="flex items-center justify-between rounded-xl px-4 py-3 text-sm font-semibold text-slate-700 hover:bg-teal-50 hover:text-[#0F766E] transition"
+              >
+                <span>For Doctors & Clinics</span>
+                <span className="text-xs text-slate-400">→</span>
+              </Link>
+            </nav>
+
+            <div className="mt-4 pt-4 border-t border-slate-100 flex flex-col gap-2.5">
+              {isLoggedIn ? (
+                <>
+                  <Link
+                    href={dashboardPath}
+                    onClick={() => setMobileMenuOpen(false)}
+                    className="flex items-center justify-center gap-2 rounded-xl bg-teal-50 border border-teal-200 px-4 py-3 text-sm font-bold text-[#0F766E] hover:bg-teal-100 transition"
+                  >
+                    <span>Go to My Dashboard</span>
+                    <span className="h-2 w-2 rounded-full bg-[#0F766E] animate-pulse" />
+                  </Link>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setMobileMenuOpen(false);
+                      handleLogout();
+                    }}
+                    className="flex items-center justify-center rounded-xl border border-rose-200 px-4 py-3 text-sm font-bold text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+                  >
+                    Sign Out
+                  </button>
+                </>
+              ) : (
+                <>
+                  <Link
+                    href="/login"
+                    onClick={() => setMobileMenuOpen(false)}
+                    className="flex items-center justify-center rounded-xl bg-[#0F766E] hover:bg-[#115E59] px-4 py-3 text-sm font-bold text-white shadow-sm transition"
+                  >
+                    Sign In / Register
+                  </Link>
+                  <Link
+                    href="/login"
+                    onClick={() => setMobileMenuOpen(false)}
+                    className="flex items-center justify-center rounded-xl border border-slate-200 bg-white px-4 py-3 text-sm font-semibold text-slate-700 hover:bg-slate-50 transition"
+                  >
+                    Doctor Practice Login
+                  </Link>
+                </>
+              )}
+            </div>
+          </div>
+        )}
       </header>
 
       {/* ======================================
@@ -451,18 +563,18 @@ export default function HomePage() {
             </div>
 
             {/* Hero Main Headline */}
-            <h1 className="text-3xl sm:text-5xl lg:text-6xl font-extrabold tracking-tight text-[#1E293B] leading-[1.15]">
+            <h1 className="text-2xl sm:text-4xl md:text-5xl lg:text-6xl font-extrabold tracking-tight text-[#1E293B] leading-[1.2] sm:leading-[1.15]">
               Consult Trusted Doctors,{" "}
               <span className="text-[#0F766E] block sm:inline">Skip Clinic Queues</span>
             </h1>
 
             {/* Hero Subtitle */}
-            <p className="mt-5 text-base sm:text-lg text-slate-600 leading-relaxed max-w-2xl mx-auto">
+            <p className="mt-4 sm:mt-5 text-sm sm:text-lg text-slate-600 leading-relaxed max-w-2xl mx-auto px-1">
               Find verified medical specialists in Peshawar, Nowshera, Charsadda, and across KPK. Check live clinic availability, transparent consultation fees, and reserve your digital queue token.
             </p>
 
             {/* Hero Trust Proof Strip */}
-            <div className="mt-7 flex flex-wrap items-center justify-center gap-y-2 gap-x-6 text-xs sm:text-sm font-medium text-slate-500">
+            <div className="mt-6 sm:mt-7 flex flex-wrap items-center justify-center gap-y-2 gap-x-4 sm:gap-x-6 text-xs sm:text-sm font-medium text-slate-500">
               <div className="flex items-center gap-1.5">
                 <span className="text-emerald-600 font-bold">✓</span>
                 <span>100% PMDC-Verified Practitioners</span>
@@ -482,14 +594,14 @@ export default function HomePage() {
           {/* ==================================
               Elevated Doctor Search Console
           =================================== */}
-          <div className="max-w-5xl mx-auto mt-10">
-            <div className="bg-white rounded-2xl sm:rounded-3xl shadow-xl shadow-slate-200/60 border border-slate-200/80 p-5 sm:p-7">
+          <div className="max-w-5xl mx-auto mt-8 sm:mt-10">
+            <div className="bg-white rounded-2xl sm:rounded-3xl shadow-xl shadow-slate-200/60 border border-slate-200/80 p-4 sm:p-7">
               
-              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-3.5 sm:gap-4">
 
                 {/* Doctor Name Field */}
                 <div>
-                  <label className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">
+                  <label className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-500 mb-1.5 sm:mb-2">
                     <IconSearch className="w-3.5 h-3.5 text-[#0F766E]" />
                     <span>Doctor Name</span>
                   </label>
@@ -499,20 +611,20 @@ export default function HomePage() {
                     onChange={(e) => setDoctorName(e.target.value)}
                     onKeyDown={(e) => e.key === "Enter" && handleSearch()}
                     placeholder="e.g. Dr. Ahmad Khan"
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-4 py-3 text-sm text-[#1E293B] placeholder:text-slate-400 outline-none transition focus:border-[#0F766E] focus:bg-white focus:ring-4 focus:ring-teal-500/10"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 sm:px-4 py-2.5 sm:py-3 text-base sm:text-sm text-[#1E293B] placeholder:text-slate-400 outline-none transition focus:border-[#0F766E] focus:bg-white focus:ring-4 focus:ring-teal-500/10"
                   />
                 </div>
 
                 {/* Area Dropdown */}
                 <div>
-                  <label className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">
+                  <label className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-500 mb-1.5 sm:mb-2">
                     <IconLocation className="w-3.5 h-3.5 text-[#0F766E]" />
                     <span>Area / Locality</span>
                   </label>
                   <select
                     value={area}
                     onChange={(e) => setArea(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-4 py-3 text-sm text-[#1E293B] outline-none transition focus:border-[#0F766E] focus:bg-white focus:ring-4 focus:ring-teal-500/10"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 sm:px-4 py-2.5 sm:py-3 text-base sm:text-sm text-[#1E293B] outline-none transition focus:border-[#0F766E] focus:bg-white focus:ring-4 focus:ring-teal-500/10"
                   >
                     <option value="">All KPK Areas</option>
                     {areas.map((item) => (
@@ -525,14 +637,14 @@ export default function HomePage() {
 
                 {/* Specialization Dropdown */}
                 <div>
-                  <label className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">
+                  <label className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-500 mb-1.5 sm:mb-2">
                     <IconStethoscope className="w-3.5 h-3.5 text-[#0F766E]" />
                     <span>Specialization</span>
                   </label>
                   <select
                     value={specialization}
                     onChange={(e) => setSpecialization(e.target.value)}
-                    className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-4 py-3 text-sm text-[#1E293B] outline-none transition focus:border-[#0F766E] focus:bg-white focus:ring-4 focus:ring-teal-500/10"
+                    className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 sm:px-4 py-2.5 sm:py-3 text-base sm:text-sm text-[#1E293B] outline-none transition focus:border-[#0F766E] focus:bg-white focus:ring-4 focus:ring-teal-500/10"
                   >
                     <option value="">All Specializations</option>
                     {specializations.map((item) => (
@@ -548,7 +660,7 @@ export default function HomePage() {
                   <button
                     onClick={handleSearch}
                     disabled={loading}
-                    className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#0F766E] hover:bg-[#115E59] px-6 py-3.5 text-sm font-bold text-white shadow-md shadow-teal-700/20 transition active:scale-[0.99] disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer"
+                    className="w-full inline-flex items-center justify-center gap-2 rounded-xl bg-[#0F766E] hover:bg-[#115E59] px-5 py-3 sm:py-3.5 text-sm font-bold text-white shadow-md shadow-teal-700/20 transition active:scale-[0.99] disabled:opacity-60 disabled:cursor-not-allowed cursor-pointer min-h-[44px]"
                   >
                     {loading ? (
                       <>
@@ -568,31 +680,31 @@ export default function HomePage() {
 
               {/* Active Filter Chips Bar */}
               {hasActiveFilters && (
-                <div className="mt-5 pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-3 text-xs">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <span className="font-semibold text-slate-400 uppercase tracking-wider">Active Filters:</span>
+                <div className="mt-4 sm:mt-5 pt-3 sm:pt-4 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2.5 text-xs">
+                  <div className="flex flex-wrap items-center gap-2 max-w-full">
+                    <span className="font-semibold text-slate-400 uppercase tracking-wider text-[11px]">Active Filters:</span>
                     {doctorName && (
-                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-teal-50 text-[#0F766E] font-semibold border border-teal-100">
-                        Doctor: {doctorName}
-                        <button onClick={() => { setDoctorName(""); fetchDoctors(area, specialization, ""); }} className="hover:text-teal-900 font-bold ml-1">×</button>
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-teal-50 text-[#0F766E] font-semibold border border-teal-100 max-w-[200px]">
+                        <span className="truncate">Doctor: {doctorName}</span>
+                        <button onClick={() => { setDoctorName(""); fetchDoctors(area, specialization, ""); }} className="hover:text-teal-900 font-bold ml-1 shrink-0">×</button>
                       </span>
                     )}
                     {area && (
-                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-teal-50 text-[#0F766E] font-semibold border border-teal-100">
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-teal-50 text-[#0F766E] font-semibold border border-teal-100">
                         Area: {area}
-                        <button onClick={() => { setArea(""); fetchDoctors("", specialization, doctorName); }} className="hover:text-teal-900 font-bold ml-1">×</button>
+                        <button onClick={() => { setArea(""); fetchDoctors("", specialization, doctorName); }} className="hover:text-teal-900 font-bold ml-1 shrink-0">×</button>
                       </span>
                     )}
                     {specialization && (
-                      <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-teal-50 text-[#0F766E] font-semibold border border-teal-100">
+                      <span className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-teal-50 text-[#0F766E] font-semibold border border-teal-100">
                         Specialty: {specialization}
-                        <button onClick={() => { setSpecialization(""); fetchDoctors(area, "", doctorName); }} className="hover:text-teal-900 font-bold ml-1">×</button>
+                        <button onClick={() => { setSpecialization(""); fetchDoctors(area, "", doctorName); }} className="hover:text-teal-900 font-bold ml-1 shrink-0">×</button>
                       </span>
                     )}
                   </div>
                   <button
                     onClick={clearFilters}
-                    className="font-bold text-[#0F766E] hover:text-[#115E59] underline underline-offset-4 cursor-pointer"
+                    className="font-bold text-[#0F766E] hover:text-[#115E59] underline underline-offset-4 cursor-pointer text-xs self-end sm:self-auto"
                   >
                     Reset All Filters
                   </button>
@@ -622,7 +734,7 @@ export default function HomePage() {
           </p>
         </div>
 
-        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-3.5 sm:gap-4">
+        <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-5 gap-2.5 sm:gap-4">
           {specializations.map((spec) => {
             const isSelected = specialization === spec.name;
             const matchingCount = doctors.filter((d) => d.specialization === spec.name).length;
@@ -631,19 +743,19 @@ export default function HomePage() {
               <button
                 key={spec.id}
                 onClick={() => handleSpecialtyClick(spec.name)}
-                className={`text-left p-4 rounded-2xl border transition-all duration-200 cursor-pointer group flex flex-col justify-between ${
+                className={`text-left p-3 sm:p-4 rounded-xl sm:rounded-2xl border transition-all duration-200 cursor-pointer group flex flex-col justify-between ${
                   isSelected
                     ? "bg-teal-50/80 border-[#0F766E] shadow-sm ring-2 ring-[#0F766E]/20"
                     : "bg-white border-slate-200/80 hover:border-teal-300 hover:shadow-md hover:-translate-y-0.5"
                 }`}
               >
-                <div className="flex items-center justify-between mb-3">
-                  <div className={`h-11 w-11 rounded-xl flex items-center justify-center transition-colors ${
+                <div className="flex items-center justify-between mb-2 sm:mb-3">
+                  <div className={`h-9 w-9 sm:h-11 sm:w-11 rounded-lg sm:rounded-xl flex items-center justify-center transition-colors ${
                     isSelected
                       ? "bg-[#0F766E] text-white"
                       : "bg-teal-50 text-[#0F766E] group-hover:bg-[#0F766E] group-hover:text-white"
                   }`}>
-                    {getSpecialtyIcon(spec.name, "w-5 h-5")}
+                    {getSpecialtyIcon(spec.name, "w-4 h-4 sm:w-5 sm:h-5")}
                   </div>
                   {isSelected && (
                     <span className="h-2 w-2 rounded-full bg-[#0F766E]"></span>
@@ -651,12 +763,12 @@ export default function HomePage() {
                 </div>
 
                 <div>
-                  <h3 className={`text-sm font-bold leading-snug line-clamp-1 ${
+                  <h3 className={`text-xs sm:text-sm font-bold leading-snug line-clamp-1 ${
                     isSelected ? "text-[#0F766E]" : "text-[#1E293B] group-hover:text-[#0F766E]"
                   }`}>
                     {spec.name}
                   </h3>
-                  <p className="text-xs text-slate-400 mt-1">
+                  <p className="text-[11px] sm:text-xs text-slate-400 mt-0.5 sm:mt-1 truncate">
                     {matchingCount > 0 ? `${matchingCount} verified doctor${matchingCount > 1 ? "s" : ""}` : "Verified doctors"}
                   </p>
                 </div>
@@ -758,13 +870,13 @@ export default function HomePage() {
                     className="bg-white rounded-2xl sm:rounded-3xl border border-slate-200/80 shadow-xs hover:shadow-xl hover:border-teal-500/40 transition-all duration-300 flex flex-col justify-between overflow-hidden group"
                   >
                     {/* Top Content */}
-                    <div className="p-6">
+                    <div className="p-4 sm:p-6">
 
                       {/* Header: Avatar, Name & PMDC Verification */}
-                      <div className="flex items-start gap-4">
+                      <div className="flex items-start gap-3 sm:gap-4">
 
                         {/* Doctor Avatar */}
-                        <div className="h-18 w-18 shrink-0 rounded-2xl overflow-hidden bg-gradient-to-br from-teal-50 to-teal-100 border border-teal-200/60 flex items-center justify-center shadow-xs">
+                        <div className="h-16 w-16 sm:h-18 sm:w-18 shrink-0 rounded-2xl overflow-hidden bg-gradient-to-br from-teal-50 to-teal-100 border border-teal-200/60 flex items-center justify-center shadow-xs">
                           {imageUrl ? (
                             <img
                               src={imageUrl}
@@ -773,10 +885,10 @@ export default function HomePage() {
                             />
                           ) : (
                             <div className="text-center">
-                              <span className="font-extrabold text-[#0F766E] text-lg block leading-none">
+                              <span className="font-extrabold text-[#0F766E] text-base sm:text-lg block leading-none">
                                 {initials}
                               </span>
-                              <span className="text-[10px] font-semibold text-teal-700/70 tracking-wider">
+                              <span className="text-[9px] sm:text-[10px] font-semibold text-teal-700/70 tracking-wider">
                                 MD
                               </span>
                             </div>
@@ -787,7 +899,7 @@ export default function HomePage() {
                         <div className="min-w-0 flex-1">
                           
                           <div className="flex items-center gap-2">
-                            <h3 className="text-lg font-bold text-[#1E293B] truncate group-hover:text-[#0F766E] transition-colors">
+                            <h3 className="text-base sm:text-lg font-bold text-[#1E293B] truncate group-hover:text-[#0F766E] transition-colors">
                               {doctor.name}
                             </h3>
                           </div>
@@ -803,7 +915,7 @@ export default function HomePage() {
                           {doctor.is_verified && (
                             <div className="mt-1.5 flex items-center gap-1 text-[11px] font-bold text-emerald-700">
                               <IconShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                              <span>PMDC Verified Practitioner</span>
+                              <span>PMDC Verified</span>
                             </div>
                           )}
 
@@ -811,11 +923,11 @@ export default function HomePage() {
                       </div>
 
                       {/* Key Doctor Details List */}
-                      <div className="mt-5 space-y-2.5 text-xs sm:text-sm text-slate-600 border-t border-slate-100 pt-4">
+                      <div className="mt-4 sm:mt-5 space-y-2 sm:space-y-2.5 text-xs sm:text-sm text-slate-600 border-t border-slate-100 pt-3 sm:pt-4">
 
                         <div className="flex items-center gap-2.5">
                           <IconLocation className="w-4 h-4 text-slate-400 shrink-0" />
-                          <span className="font-medium text-slate-700">{doctor.area}</span>
+                          <span className="font-medium text-slate-700 truncate">{doctor.area}</span>
                         </div>
 
                         <div className="flex items-center gap-2.5">
@@ -825,28 +937,28 @@ export default function HomePage() {
 
                         <div className="flex items-center gap-2.5">
                           <IconGraduation className="w-4 h-4 text-slate-400 shrink-0" />
-                          <span className="text-slate-600">{doctor.qualification}</span>
+                          <span className="truncate text-slate-600">{doctor.qualification}</span>
                         </div>
 
                         <div className="flex items-center gap-2.5">
                           <IconBriefcase className="w-4 h-4 text-slate-400 shrink-0" />
-                          <span className="text-slate-600">{doctor.experience} Years Clinical Experience</span>
+                          <span className="text-slate-600">{doctor.experience} Yrs Clinical Experience</span>
                         </div>
 
                       </div>
 
                       {/* Consultation Fee Box */}
-                      <div className="mt-5 rounded-xl bg-slate-50 border border-slate-100 px-4 py-3 flex items-center justify-between">
+                      <div className="mt-4 sm:mt-5 rounded-xl bg-slate-50 border border-slate-100 px-3.5 sm:px-4 py-2.5 sm:py-3 flex items-center justify-between">
                         <div>
                           <span className="text-xs font-medium text-slate-500 block">
                             Consultation Fee
                           </span>
-                          <span className="text-[11px] text-emerald-600 font-semibold">
+                          <span className="text-[10px] sm:text-[11px] text-emerald-600 font-semibold">
                             Pay at Clinic / Digital
                           </span>
                         </div>
                         <div className="text-right">
-                          <span className="text-lg font-extrabold text-[#1E293B]">
+                          <span className="text-base sm:text-lg font-extrabold text-[#1E293B]">
                             Rs. {parseFloat(doctor.consultation_fee || "0").toLocaleString()}
                           </span>
                         </div>
@@ -855,19 +967,19 @@ export default function HomePage() {
                     </div>
 
                     {/* Card Actions Bottom */}
-                    <div className="p-4 bg-slate-50/60 border-t border-slate-100 grid grid-cols-2 gap-3">
+                    <div className="p-3 sm:p-4 bg-slate-50/60 border-t border-slate-100 grid grid-cols-2 gap-2 sm:gap-3">
                       <Link
                         href={`/doctor/${doctor.id}`}
-                        className="inline-flex items-center justify-center rounded-xl border border-slate-200 bg-white px-3 py-2.5 text-xs sm:text-sm font-semibold text-slate-700 hover:border-[#0F766E] hover:text-[#0F766E] transition shadow-xs"
+                        className="inline-flex items-center justify-center rounded-xl border border-slate-200 bg-white px-2.5 sm:px-3 py-2.5 text-xs sm:text-sm font-semibold text-slate-700 hover:border-[#0F766E] hover:text-[#0F766E] transition shadow-xs text-center"
                       >
                         Doctor Profile
                       </Link>
 
                       <Link
                         href={`/doctor/${doctor.id}/book`}
-                        className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] px-3 py-2.5 text-xs sm:text-sm font-bold text-white shadow-sm hover:shadow transition active:scale-[0.98]"
+                        className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] px-2.5 sm:px-3 py-2.5 text-xs sm:text-sm font-bold text-white shadow-sm hover:shadow transition active:scale-[0.98] text-center"
                       >
-                        <IconCalendar className="w-4 h-4" />
+                        <IconCalendar className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
                         <span>Book Slot</span>
                       </Link>
                     </div>
@@ -1016,16 +1128,16 @@ export default function HomePage() {
                 </div>
               </div>
 
-              <div className="mt-10 flex flex-wrap gap-4">
+              <div className="mt-8 sm:mt-10 flex flex-col sm:flex-row gap-3 sm:gap-4 w-full">
                 <Link
                   href="/login"
-                  className="rounded-xl bg-[#0F766E] hover:bg-[#14B8A6] px-6 py-3.5 text-sm font-bold text-white shadow-lg shadow-teal-900/50 transition active:scale-95"
+                  className="rounded-xl bg-[#0F766E] hover:bg-[#14B8A6] px-6 py-3.5 text-sm font-bold text-white shadow-lg shadow-teal-900/50 transition active:scale-95 text-center justify-center w-full sm:w-auto"
                 >
                   Doctor Portal Login
                 </Link>
                 <Link
                   href="/register"
-                  className="rounded-xl border border-slate-700 hover:border-slate-500 bg-slate-800/60 px-6 py-3.5 text-sm font-bold text-white transition"
+                  className="rounded-xl border border-slate-700 hover:border-slate-500 bg-slate-800/60 px-6 py-3.5 text-sm font-bold text-white transition text-center justify-center w-full sm:w-auto"
                 >
                   Join as Medical Specialist
                 </Link>
@@ -1083,7 +1195,7 @@ export default function HomePage() {
       <footer className="bg-[#0F172A] text-white border-t border-slate-800">
         <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-14">
           
-          <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-10">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-8 sm:gap-10">
 
             {/* Column 1: Brand & Mission */}
             <div>
@@ -1185,7 +1297,7 @@ export default function HomePage() {
           </div>
 
           {/* Bottom Copyright & Jurisdiction */}
-          <div className="mt-12 pt-8 border-t border-slate-800/80 flex flex-col sm:flex-row items-center justify-between gap-4 text-xs text-slate-500">
+          <div className="mt-8 sm:mt-12 pt-6 sm:pt-8 border-t border-slate-800/80 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500 text-center sm:text-left">
             <p>
               © 2026 Doctor Markaz. Khyber Pakhtunkhwa, Pakistan. All rights reserved.
             </p>

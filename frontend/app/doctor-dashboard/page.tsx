@@ -841,25 +841,25 @@ export default function DoctorDashboard() {
           Header
       ======================================= */}
       <header className="bg-white/95 backdrop-blur-md border-b border-slate-200/80 sticky top-0 z-40">
-        <div className="mx-auto flex max-w-7xl items-center justify-between px-4 sm:px-6 py-4">
+        <div className="mx-auto flex max-w-7xl items-center justify-between px-4 sm:px-6 py-3 sm:py-4">
 
           {/* Logo & Platform Label */}
-          <Link href="/" className="flex items-center gap-2.5 group">
-            <div className="h-9 w-9 rounded-xl bg-gradient-to-tr from-[#0F766E] to-[#14B8A6] flex items-center justify-center text-white shadow-xs">
-              <IconCrossMed className="w-5 h-5" />
+          <Link href="/" className="flex items-center gap-2 sm:gap-2.5 group min-w-0">
+            <div className="h-8 w-8 sm:h-9 sm:w-9 rounded-xl bg-gradient-to-tr from-[#0F766E] to-[#14B8A6] flex items-center justify-center text-white shadow-xs shrink-0">
+              <IconCrossMed className="w-4 h-4 sm:w-5 sm:h-5" />
             </div>
-            <div>
-              <span className="text-lg sm:text-xl font-extrabold text-[#1E293B] tracking-tight block leading-none">
+            <div className="min-w-0">
+              <span className="text-base sm:text-xl font-extrabold text-[#1E293B] tracking-tight block leading-none truncate">
                 Doctor <span className="text-[#0F766E]">Markaz</span>
               </span>
-              <span className="text-[10px] font-bold text-teal-700 uppercase tracking-widest block mt-0.5">
+              <span className="text-[9px] sm:text-[10px] font-bold text-teal-700 uppercase tracking-widest block mt-0.5">
                 Clinical Workbench
               </span>
             </div>
           </Link>
 
           {/* Right Header Navigation */}
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-full bg-teal-50 border border-teal-200/60 text-xs font-semibold text-[#0F766E]">
               <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
               <span>Dr. {doctorName}</span>
@@ -867,7 +867,7 @@ export default function DoctorDashboard() {
 
             <button
               onClick={logout}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-white px-3.5 py-2 text-xs font-bold text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-white px-3 py-2 text-xs font-bold text-rose-600 hover:bg-rose-50 transition cursor-pointer"
             >
               <span>Sign Out</span>
             </button>
@@ -879,34 +879,34 @@ export default function DoctorDashboard() {
       {/* ======================================
           Workbench Main Content
       ======================================= */}
-      <div className="mx-auto max-w-7xl px-4 sm:px-6 py-8 space-y-8">
+      <div className="mx-auto max-w-7xl px-4 sm:px-6 py-6 sm:py-8 space-y-6 sm:space-y-8">
 
         {/* Doctor Welcome Banner */}
-        <div className="rounded-3xl bg-gradient-to-r from-[#0F766E] via-[#115E59] to-[#1E293B] p-6 sm:p-8 text-white shadow-md relative overflow-hidden">
+        <div className="rounded-2xl sm:rounded-3xl bg-gradient-to-r from-[#0F766E] via-[#115E59] to-[#1E293B] p-5 sm:p-8 text-white shadow-md relative overflow-hidden">
           <div className="absolute top-0 right-0 w-80 h-80 bg-white/5 rounded-full blur-2xl pointer-events-none -mr-20 -mt-20" />
           
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-6 relative z-10">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-5 sm:gap-6 relative z-10">
             <div>
-              <div className="inline-flex items-center gap-2 rounded-full bg-white/10 px-3 py-1 text-xs font-semibold text-teal-100 backdrop-blur-xs mb-3">
+              <div className="inline-flex items-center gap-1.5 sm:gap-2 rounded-full bg-white/10 px-2.5 sm:px-3 py-1 text-[11px] sm:text-xs font-semibold text-teal-100 backdrop-blur-xs mb-2 sm:mb-3">
                 <IconCrossMed className="w-3.5 h-3.5 text-teal-300" />
                 <span>Verified Outpatient Medical Practice</span>
               </div>
-              <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
+              <h1 className="text-xl sm:text-3xl font-extrabold tracking-tight break-words">
                 Welcome, Dr. {doctorName}
               </h1>
-              <p className="mt-1 text-sm text-teal-100/90 max-w-2xl leading-relaxed">
+              <p className="mt-1 text-xs sm:text-sm text-teal-100/90 max-w-2xl leading-relaxed">
                 Manage your real-time outpatient queue, review patient consultation requests, and calibrate your weekly clinic hours.
               </p>
             </div>
 
             {/* Session Indicator Badge */}
-            <div className="self-start sm:self-auto shrink-0 bg-white/10 border border-white/20 rounded-2xl p-4 backdrop-blur-xs text-right">
-              <span className="text-[11px] font-semibold text-teal-200 uppercase tracking-wider block">
+            <div className="self-start sm:self-auto shrink-0 bg-white/10 border border-white/20 rounded-2xl p-3.5 sm:p-4 backdrop-blur-xs text-left sm:text-right">
+              <span className="text-[10px] sm:text-[11px] font-semibold text-teal-200 uppercase tracking-wider block">
                 Today’s Session Status
               </span>
-              <div className="mt-1 flex items-center gap-2 justify-end">
+              <div className="mt-1 flex items-center gap-2 justify-start sm:justify-end">
                 <span className={`h-2.5 w-2.5 rounded-full ${queueSession?.is_clinic_open ? "bg-emerald-400 animate-pulse" : "bg-slate-300"}`} />
-                <span className="text-sm font-extrabold text-white">
+                <span className="text-xs sm:text-sm font-extrabold text-white">
                   {queueSession?.is_clinic_open ? "Clinic In Session" : "Session Closed"}
                 </span>
               </div>
@@ -917,83 +917,83 @@ export default function DoctorDashboard() {
         {/* ======================================
             Appointment KPI Statistics Cards
         ======================================= */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-5">
           
           {/* Today's Queue */}
-          <div className="rounded-2xl bg-white border border-slate-200/80 p-5 shadow-2xs flex flex-col justify-between">
-            <div className="flex items-center justify-between mb-3">
-              <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Today’s Queue</span>
-              <div className="h-9 w-9 rounded-xl bg-teal-50 text-[#0F766E] flex items-center justify-center">
-                <IconUsers className="w-5 h-5" />
+          <div className="rounded-xl sm:rounded-2xl bg-white border border-slate-200/80 p-3.5 sm:p-5 shadow-2xs flex flex-col justify-between">
+            <div className="flex items-center justify-between mb-2 sm:mb-3">
+              <span className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-slate-500 truncate">Today’s Queue</span>
+              <div className="h-8 w-8 sm:h-9 sm:w-9 rounded-xl bg-teal-50 text-[#0F766E] flex items-center justify-center shrink-0">
+                <IconUsers className="w-4 h-4 sm:w-5 sm:h-5" />
               </div>
             </div>
             <div>
-              <p className="text-2xl sm:text-3xl font-black text-[#1E293B]">
+              <p className="text-xl sm:text-3xl font-black text-[#1E293B]">
                 {todayAppts.length}
               </p>
-              <p className="text-xs text-slate-500 mt-1">
-                Patients scheduled for today
+              <p className="text-[11px] sm:text-xs text-slate-500 mt-0.5 truncate">
+                Patients today
               </p>
             </div>
           </div>
 
           {/* Pending Confirmations */}
-          <div className="rounded-2xl bg-white border border-slate-200/80 p-5 shadow-2xs flex flex-col justify-between">
-            <div className="flex items-center justify-between mb-3">
-              <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Pending Review</span>
-              <div className="h-9 w-9 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center">
-                <IconAlertTriangle className="w-5 h-5" />
+          <div className="rounded-xl sm:rounded-2xl bg-white border border-slate-200/80 p-3.5 sm:p-5 shadow-2xs flex flex-col justify-between">
+            <div className="flex items-center justify-between mb-2 sm:mb-3">
+              <span className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-slate-500 truncate">Pending</span>
+              <div className="h-8 w-8 sm:h-9 sm:w-9 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
+                <IconAlertTriangle className="w-4 h-4 sm:w-5 sm:h-5" />
               </div>
             </div>
             <div>
-              <div className="flex items-baseline gap-2">
-                <p className="text-2xl sm:text-3xl font-black text-amber-600">
+              <div className="flex items-baseline gap-1.5 sm:gap-2">
+                <p className="text-xl sm:text-3xl font-black text-amber-600">
                   {pendingAppointments.length}
                 </p>
                 {pendingAppointments.length > 0 && (
-                  <span className="text-[11px] font-bold text-amber-700 bg-amber-50 px-2 py-0.5 rounded-full border border-amber-200">
-                    Action needed
+                  <span className="text-[10px] font-bold text-amber-700 bg-amber-50 px-1.5 py-0.2 rounded border border-amber-200">
+                    Action
                   </span>
                 )}
               </div>
-              <p className="text-xs text-slate-500 mt-1">
-                Awaiting your confirmation
+              <p className="text-[11px] sm:text-xs text-slate-500 mt-0.5 truncate">
+                Awaiting review
               </p>
             </div>
           </div>
 
           {/* Confirmed Appointments */}
-          <div className="rounded-2xl bg-white border border-slate-200/80 p-5 shadow-2xs flex flex-col justify-between">
-            <div className="flex items-center justify-between mb-3">
-              <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Confirmed</span>
-              <div className="h-9 w-9 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
-                <IconCheckCircle className="w-5 h-5" />
+          <div className="rounded-xl sm:rounded-2xl bg-white border border-slate-200/80 p-3.5 sm:p-5 shadow-2xs flex flex-col justify-between">
+            <div className="flex items-center justify-between mb-2 sm:mb-3">
+              <span className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-slate-500 truncate">Confirmed</span>
+              <div className="h-8 w-8 sm:h-9 sm:w-9 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
+                <IconCheckCircle className="w-4 h-4 sm:w-5 sm:h-5" />
               </div>
             </div>
             <div>
-              <p className="text-2xl sm:text-3xl font-black text-emerald-700">
+              <p className="text-xl sm:text-3xl font-black text-emerald-700">
                 {confirmedAppointments.length}
               </p>
-              <p className="text-xs text-slate-500 mt-1">
-                {upcomingAppointments.length} upcoming in schedule
+              <p className="text-[11px] sm:text-xs text-slate-500 mt-0.5 truncate">
+                {upcomingAppointments.length} upcoming
               </p>
             </div>
           </div>
 
           {/* Total Appointments Roster */}
-          <div className="rounded-2xl bg-white border border-slate-200/80 p-5 shadow-2xs flex flex-col justify-between">
-            <div className="flex items-center justify-between mb-3">
-              <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Total Consultations</span>
-              <div className="h-9 w-9 rounded-xl bg-slate-100 text-slate-700 flex items-center justify-center">
-                <IconClipboardList className="w-5 h-5" />
+          <div className="rounded-xl sm:rounded-2xl bg-white border border-slate-200/80 p-3.5 sm:p-5 shadow-2xs flex flex-col justify-between">
+            <div className="flex items-center justify-between mb-2 sm:mb-3">
+              <span className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-slate-500 truncate">Total</span>
+              <div className="h-8 w-8 sm:h-9 sm:w-9 rounded-xl bg-slate-100 text-slate-700 flex items-center justify-center shrink-0">
+                <IconClipboardList className="w-4 h-4 sm:w-5 sm:h-5" />
               </div>
             </div>
             <div>
-              <p className="text-2xl sm:text-3xl font-black text-[#1E293B]">
+              <p className="text-xl sm:text-3xl font-black text-[#1E293B]">
                 {appointments.length}
               </p>
-              <p className="text-xs text-slate-500 mt-1">
-                {completedAppointments.length} completed all-time
+              <p className="text-[11px] sm:text-xs text-slate-500 mt-0.5 truncate">
+                {completedAppointments.length} completed
               </p>
             </div>
           </div>
@@ -1003,19 +1003,19 @@ export default function DoctorDashboard() {
         {/* ======================================
             Navigation Tabs
         ======================================= */}
-        <div className="flex border-b border-slate-200">
-          <nav className="flex space-x-2 sm:space-x-4">
+        <div className="border-b border-slate-200 -mx-4 px-4 sm:mx-0 sm:px-0">
+          <nav className="flex space-x-2 sm:space-x-4 overflow-x-auto pb-px no-scrollbar whitespace-nowrap">
             
             <button
               type="button"
               onClick={() => setActiveTab("queue")}
-              className={`pb-4 px-3 sm:px-4 text-xs sm:text-sm font-bold border-b-2 transition flex items-center gap-2 cursor-pointer ${
+              className={`pb-3 sm:pb-4 px-3 sm:px-4 text-xs sm:text-sm font-bold border-b-2 transition flex items-center gap-1.5 sm:gap-2 cursor-pointer ${
                 activeTab === "queue"
                   ? "border-[#0F766E] text-[#0F766E]"
                   : "border-transparent text-slate-500 hover:text-slate-800"
               }`}
             >
-              <IconClock className="w-4 h-4" />
+              <IconClock className="w-4 h-4 shrink-0" />
               <span>Today’s Clinic Queue</span>
               {todayAppts.length > 0 && (
                 <span className={`px-2 py-0.5 rounded-full text-[10px] font-extrabold ${activeTab === "queue" ? "bg-teal-50 text-[#0F766E]" : "bg-slate-100 text-slate-600"}`}>
@@ -1027,13 +1027,13 @@ export default function DoctorDashboard() {
             <button
               type="button"
               onClick={() => setActiveTab("appointments")}
-              className={`pb-4 px-3 sm:px-4 text-xs sm:text-sm font-bold border-b-2 transition flex items-center gap-2 cursor-pointer ${
+              className={`pb-3 sm:pb-4 px-3 sm:px-4 text-xs sm:text-sm font-bold border-b-2 transition flex items-center gap-1.5 sm:gap-2 cursor-pointer ${
                 activeTab === "appointments"
                   ? "border-[#0F766E] text-[#0F766E]"
                   : "border-transparent text-slate-500 hover:text-slate-800"
               }`}
             >
-              <IconCalendar className="w-4 h-4" />
+              <IconCalendar className="w-4 h-4 shrink-0" />
               <span>Patient Appointments</span>
               {pendingAppointments.length > 0 && (
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-800">
@@ -1045,13 +1045,13 @@ export default function DoctorDashboard() {
             <button
               type="button"
               onClick={() => setActiveTab("schedule")}
-              className={`pb-4 px-3 sm:px-4 text-xs sm:text-sm font-bold border-b-2 transition flex items-center gap-2 cursor-pointer ${
+              className={`pb-3 sm:pb-4 px-3 sm:px-4 text-xs sm:text-sm font-bold border-b-2 transition flex items-center gap-1.5 sm:gap-2 cursor-pointer ${
                 activeTab === "schedule"
                   ? "border-[#0F766E] text-[#0F766E]"
                   : "border-transparent text-slate-500 hover:text-slate-800"
               }`}
             >
-              <IconClipboardList className="w-4 h-4" />
+              <IconClipboardList className="w-4 h-4 shrink-0" />
               <span>Weekly Practice Schedule</span>
             </button>
 
@@ -1657,7 +1657,7 @@ export default function DoctorDashboard() {
                             onChange={(e) =>
                               updateScheduleDay(item.day_of_week, "start_time", e.target.value)
                             }
-                            className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-800 focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-teal-100 disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed"
+                            className="w-full min-h-[44px] rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-base sm:text-sm text-slate-800 focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-teal-100 disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed"
                           />
                         </div>
 
@@ -1673,7 +1673,7 @@ export default function DoctorDashboard() {
                             onChange={(e) =>
                               updateScheduleDay(item.day_of_week, "end_time", e.target.value)
                             }
-                            className="w-full rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-sm text-slate-800 focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-teal-100 disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed"
+                            className="w-full min-h-[44px] rounded-xl border border-slate-200 bg-white px-3.5 py-2.5 text-base sm:text-sm text-slate-800 focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-teal-100 disabled:bg-slate-100 disabled:text-slate-400 disabled:cursor-not-allowed"
                           />
                         </div>
 
@@ -1695,7 +1695,7 @@ export default function DoctorDashboard() {
                   type="button"
                   onClick={saveAvailability}
                   disabled={savingSchedule}
-                  className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#0F766E] hover:bg-[#115E59] px-6 py-3 text-sm font-bold text-white shadow-md shadow-teal-700/20 transition cursor-pointer disabled:opacity-50"
+                  className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#0F766E] hover:bg-[#115E59] px-6 py-3 text-sm font-bold text-white shadow-md shadow-teal-700/20 transition cursor-pointer disabled:opacity-50"
                 >
                   {savingSchedule ? (
                     <>

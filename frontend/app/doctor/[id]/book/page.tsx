@@ -3,9 +3,7 @@
 import { FormEvent, useEffect, useMemo, useState, useRef, useCallback } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
-import { formatDate, formatTime, getImageUrl } from "@/lib/api";
-
-const API_URL = process.env.NEXT_PUBLIC_API_URL;
+import { API_URL, formatDate, formatTime, getImageUrl } from "@/lib/api";
 
 type Doctor = {
   id: number;
@@ -584,17 +582,24 @@ export default function BookAppointmentPage() {
   // ==========================================
 
   return (
-    <main className="min-h-screen bg-slate-50">
+    <main className="min-h-screen bg-[#F8FAFC] text-[#1E293B] antialiased">
       {/* Header */}
-      <header className="bg-white border-b">
-        <div className="max-w-5xl mx-auto px-4 py-4 flex items-center justify-between">
-          <Link href="/" className="text-2xl font-bold text-blue-700">
-            Doctor Markaz
+      <header className="bg-white/95 backdrop-blur-md border-b border-slate-200/80 sticky top-0 z-40">
+        <div className="max-w-5xl mx-auto px-4 sm:px-6 py-3 sm:py-4 flex items-center justify-between">
+          <Link href="/" className="flex items-center gap-2 group min-w-0">
+            <div className="h-8 w-8 sm:h-9 sm:w-9 rounded-xl bg-gradient-to-tr from-[#0F766E] to-[#14B8A6] flex items-center justify-center text-white shadow-xs shrink-0">
+              <svg className="w-4 h-4 sm:w-5 sm:h-5" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M10.5 3.75a1.5 1.5 0 013 0v4.5h4.5a1.5 1.5 0 010 3h-4.5v4.5a1.5 1.5 0 01-3 0v-4.5h-4.5a1.5 1.5 0 010-3h4.5v-4.5z" />
+              </svg>
+            </div>
+            <span className="text-lg sm:text-xl font-extrabold text-[#1E293B] tracking-tight truncate">
+              Doctor <span className="text-[#0F766E]">Markaz</span>
+            </span>
           </Link>
 
           <Link
             href="/dashboard"
-            className="text-sm font-medium text-slate-600 hover:text-blue-600"
+            className="text-xs sm:text-sm font-semibold text-slate-600 hover:text-[#0F766E] transition px-2 py-1"
           >
             Dashboard
           </Link>
@@ -602,52 +607,55 @@ export default function BookAppointmentPage() {
       </header>
 
       {/* Main */}
-      <section className="max-w-3xl mx-auto px-4 py-8">
+      <section className="max-w-3xl mx-auto px-4 sm:px-6 py-6 sm:py-8">
         {/* Back */}
         <Link
           href={`/doctor/${doctorId}`}
-          className="text-sm font-medium text-blue-600 hover:text-blue-700"
+          className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-semibold text-[#0F766E] hover:text-[#115E59] transition"
         >
-          ← Back to Doctor
+          <span>← Back to Doctor Profile</span>
         </Link>
 
         {/* Booking Card */}
-        <div className="bg-white rounded-3xl shadow-sm p-6 sm:p-8 mt-6">
+        <div className="bg-white rounded-2xl sm:rounded-3xl border border-slate-200/80 shadow-sm p-4 sm:p-8 mt-4 sm:mt-6">
           {/* Doctor Information */}
-          <div className="border-b pb-6 mb-6">
-            <p className="text-sm text-blue-600 font-medium">
+          <div className="border-b border-slate-100 pb-5 mb-5 sm:pb-6 sm:mb-6">
+            <span className="text-xs font-bold uppercase tracking-wider text-[#0F766E] block">
               Booking Appointment
-            </p>
+            </span>
 
-            <h1 className="text-3xl font-bold text-slate-900 mt-2">
+            <h1 className="text-2xl sm:text-3xl font-extrabold text-[#1E293B] tracking-tight mt-1.5 break-words">
               {doctor?.name}
             </h1>
 
-            <p className="text-slate-500 mt-2">{doctor?.specialization}</p>
+            <p className="text-xs sm:text-sm font-semibold text-teal-700 mt-1">
+              {doctor?.specialization}
+            </p>
 
-            <p className="text-slate-500 mt-1">📍 {doctor?.area}</p>
+            <p className="text-xs sm:text-sm text-slate-500 mt-1">📍 {doctor?.area}, Khyber Pakhtunkhwa</p>
 
-            <p className="text-slate-700 font-semibold mt-3">
-              Consultation Fee: Rs. {doctor?.consultation_fee}
+            <p className="text-sm sm:text-base text-slate-800 font-bold mt-3">
+              Consultation Fee: <span className="text-[#0F766E]">Rs. {parseFloat(doctor?.consultation_fee || "0").toLocaleString()}</span>
             </p>
           </div>
 
           {/* Availability Loading */}
           {loadingAvailability ? (
-            <div className="rounded-xl bg-blue-50 px-4 py-4 text-blue-700 mb-6">
-              Loading doctor availability...
+            <div className="rounded-xl bg-teal-50/70 border border-teal-200/60 px-4 py-3.5 text-xs sm:text-sm font-semibold text-[#0F766E] mb-6 flex items-center gap-2">
+              <div className="h-4 w-4 rounded-full border-2 border-teal-200 border-t-[#0F766E] animate-spin shrink-0" />
+              <span>Loading doctor availability...</span>
             </div>
           ) : availability.length === 0 ? (
-            <div className="rounded-xl bg-yellow-50 px-4 py-4 text-yellow-700 mb-6">
-              This doctor has not set any available appointment time yet.
+            <div className="rounded-xl bg-amber-50 border border-amber-200 px-4 py-3.5 text-xs sm:text-sm text-amber-800 mb-6 font-medium">
+              This doctor has not set an active weekly clinic schedule yet.
             </div>
           ) : (
-            <div className="rounded-xl bg-slate-50 border border-slate-200 px-4 py-4 mb-6">
-              <p className="text-sm font-semibold text-slate-800">
-                Doctor&apos;s Available Days
+            <div className="rounded-2xl bg-slate-50 border border-slate-200/80 p-4 sm:p-5 mb-6">
+              <p className="text-xs font-bold uppercase tracking-wider text-slate-600">
+                Doctor&apos;s Weekly Practice Days
               </p>
 
-              <div className="flex flex-wrap gap-2 mt-3">
+              <div className="flex flex-wrap gap-1.5 sm:gap-2 mt-2.5">
                 {days
                   .filter((day) =>
                     availability.some(
@@ -658,7 +666,7 @@ export default function BookAppointmentPage() {
                   .map((day) => (
                     <span
                       key={day.value}
-                      className="rounded-full bg-green-100 px-3 py-1 text-sm font-medium text-green-700"
+                      className="rounded-full bg-emerald-50 border border-emerald-200 px-3 py-1 text-xs font-bold text-emerald-800 shadow-2xs"
                     >
                       {day.name}
                     </span>
@@ -668,10 +676,10 @@ export default function BookAppointmentPage() {
           )}
 
           {/* Form */}
-          <form onSubmit={handleBooking} className="space-y-6">
+          <form onSubmit={handleBooking} className="space-y-5 sm:space-y-6">
             {/* Date */}
             <div>
-              <label className="block text-sm font-medium text-slate-700 mb-2">
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-2">
                 Appointment Date
               </label>
 
@@ -682,25 +690,26 @@ export default function BookAppointmentPage() {
                 required
                 min={today}
                 disabled={loadingAvailability || availability.length === 0}
-                className="w-full rounded-xl border border-slate-300 px-4 py-3 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:bg-slate-100 disabled:cursor-not-allowed"
+                className="w-full min-h-[44px] rounded-xl border border-slate-300 bg-white px-4 py-3 text-base sm:text-sm text-[#1E293B] outline-none transition focus:border-[#0F766E] focus:ring-4 focus:ring-teal-500/10 disabled:bg-slate-100 disabled:cursor-not-allowed"
               />
 
               {date && !selectedDayAvailability && (
-                <p className="text-sm text-red-600 mt-2">
-                  Doctor is not available on this day.
+                <p className="text-xs sm:text-sm text-rose-600 font-semibold mt-2">
+                  Doctor is not available on this day. Please pick another day.
                 </p>
               )}
             </div>
 
             {/* Time */}
             <div>
-              <label className="block text-sm font-medium text-slate-700 mb-2">
-                Appointment Time
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-2">
+                Appointment Time Slot
               </label>
 
               {loadingBookedSlots ? (
-                <div className="w-full rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-500 text-sm">
-                  Checking available slots...
+                <div className="w-full min-h-[44px] rounded-xl border border-slate-200 bg-slate-50 px-4 py-3 text-slate-500 text-xs sm:text-sm flex items-center gap-2">
+                  <div className="h-4 w-4 rounded-full border-2 border-slate-300 border-t-teal-600 animate-spin shrink-0" />
+                  <span>Checking available slots...</span>
                 </div>
               ) : (
                 <select
@@ -712,19 +721,19 @@ export default function BookAppointmentPage() {
                     !selectedDayAvailability ||
                     availableTimeSlots.length === 0
                   }
-                  className="w-full rounded-xl border border-slate-300 px-4 py-3 outline-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100 disabled:bg-slate-100 disabled:cursor-not-allowed"
+                  className="w-full min-h-[44px] rounded-xl border border-slate-300 bg-white px-4 py-3 text-base sm:text-sm text-[#1E293B] outline-none transition focus:border-[#0F766E] focus:ring-4 focus:ring-teal-500/10 disabled:bg-slate-100 disabled:cursor-not-allowed"
                 >
                   <option value="">
                     {!date
-                      ? "First select a date"
+                      ? "First select a date above"
                       : !selectedDayAvailability
                       ? "Doctor unavailable on this day"
                       : availableTimeSlots.length === 0
                       ? "All slots are booked for this day"
-                      : "Select available time"}
+                      : "Select available time slot"}
                   </option>
 
-                  {/* ✅ Using availableTimeSlots — booked slots are excluded */}
+                  {/* Available Slots */}
                   {availableTimeSlots.map((slot) => (
                     <option key={slot} value={slot}>
                       {slot}
@@ -735,13 +744,13 @@ export default function BookAppointmentPage() {
 
               {selectedDayAvailability && !loadingBookedSlots && (
                 <p className="text-xs text-slate-500 mt-2">
-                  Available from{" "}
+                  Clinic hours:{" "}
                   {selectedDayAvailability.start_time.slice(0, 5)} to{" "}
                   {selectedDayAvailability.end_time.slice(0, 5)}
                   {bookedSlots.length > 0 && (
-                    <span className="ml-2 text-amber-600">
+                    <span className="ml-2 text-amber-700 font-medium">
                       · {bookedSlots.length} slot
-                      {bookedSlots.length !== 1 ? "s" : ""} already booked
+                      {bookedSlots.length !== 1 ? "s" : ""} already taken
                     </span>
                   )}
                 </p>
@@ -752,37 +761,37 @@ export default function BookAppointmentPage() {
                 Nearby Alternative Doctors (when preferred doctor is unavailable)
             ========================================== */}
             {isDoctorUnavailable && (
-              <div className="rounded-2xl border border-blue-100 bg-blue-50/40 p-5 sm:p-6 mt-2">
+              <div className="rounded-2xl border border-teal-200 bg-teal-50/40 p-4 sm:p-6 mt-2">
                 <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-3">
                   <div className="flex items-center gap-2">
-                    <span className="text-2xl">🩺</span>
-                    <h3 className="text-lg font-bold text-slate-900">
+                    <span className="text-xl">🩺</span>
+                    <h3 className="text-base sm:text-lg font-bold text-[#1E293B]">
                       Nearby Alternative Doctors
                     </h3>
                   </div>
                   {date && (
-                    <span className="text-xs font-semibold text-blue-700 bg-white px-3 py-1 rounded-full border border-blue-200 self-start sm:self-auto">
+                    <span className="text-[11px] sm:text-xs font-semibold text-teal-800 bg-white px-3 py-1 rounded-full border border-teal-200 self-start sm:self-auto">
                       For {formatDate(date)}
                     </span>
                   )}
                 </div>
 
                 <p className="text-xs text-slate-600 mb-4 leading-relaxed">
-                  {doctor?.name || "This doctor"} is not available {date ? `on ${formatDate(date)}` : "for appointments"}. We found the following verified {doctor?.specialization || "matching"} doctors nearby with open slots:
+                  {doctor?.name || "This doctor"} is not available {date ? `on ${formatDate(date)}` : "for appointments"}. We found verified {doctor?.specialization || "matching"} doctors nearby with open slots:
                 </p>
 
-                {/* Distance Disclaimer (Requirement 6) */}
+                {/* Distance Disclaimer */}
                 <div className="flex items-start gap-2 rounded-xl bg-white p-3 text-xs text-slate-600 border border-slate-200 mb-4 shadow-2xs">
                   <span className="text-sm shrink-0">📍</span>
                   <span>
-                    <strong>Note on distances:</strong> Distances shown are approximate area-centre (centroid) distances between areas, not exact clinic door-to-door distances.
+                    <strong>Note on distances:</strong> Distances shown are approximate area-centre centroid estimates between areas.
                   </span>
                 </div>
 
-                {/* Loading State (Requirement 10) */}
+                {/* Loading State */}
                 {loadingAlternatives ? (
                   <div className="rounded-xl border border-slate-200 bg-white p-6 text-center shadow-2xs">
-                    <div className="h-6 w-6 mx-auto animate-spin rounded-full border-2 border-blue-200 border-t-blue-600 mb-2" />
+                    <div className="h-6 w-6 mx-auto animate-spin rounded-full border-2 border-teal-200 border-t-[#0F766E] mb-2" />
                     <p className="text-xs font-medium text-slate-600">
                       Searching for nearby alternative doctors with free slots...
                     </p>
@@ -793,16 +802,16 @@ export default function BookAppointmentPage() {
                   </div>
                 ) : alternatives.length === 0 ? (
                   <div className="rounded-xl border border-slate-200 bg-white p-6 text-center shadow-2xs">
-                    <div className="text-3xl mb-2">🔍</div>
+                    <div className="text-2xl mb-2">🔍</div>
                     <p className="font-semibold text-slate-800 text-sm">
                       No alternative doctors found
                     </p>
                     <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
-                      No other {doctor?.specialization || "matching"} doctors were found nearby with genuinely free slots for {formatDate(alternativesTargetDate)}.
+                      No other {doctor?.specialization || "matching"} doctors were found nearby with free slots for {formatDate(alternativesTargetDate)}.
                     </p>
                     <Link
                       href="/"
-                      className="inline-block mt-4 rounded-xl bg-blue-600 px-4 py-2 text-xs font-semibold text-white hover:bg-blue-700"
+                      className="inline-block mt-4 rounded-xl bg-[#0F766E] px-4 py-2.5 text-xs font-bold text-white hover:bg-[#115E59] transition"
                     >
                       Browse All Doctors
                     </Link>
@@ -814,11 +823,11 @@ export default function BookAppointmentPage() {
                       return (
                         <div
                           key={alt.id}
-                          className="rounded-xl border border-slate-200 bg-white p-4 sm:p-5 shadow-2xs hover:border-blue-300 hover:shadow-xs transition"
+                          className="rounded-2xl border border-slate-200 bg-white p-4 sm:p-5 shadow-2xs hover:border-teal-300 hover:shadow-xs transition"
                         >
                           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
-                            <div className="flex items-start gap-3.5">
-                              <div className="h-12 w-12 rounded-xl bg-blue-50 border border-blue-100 flex items-center justify-center shrink-0 overflow-hidden text-2xl">
+                            <div className="flex items-start gap-3.5 min-w-0">
+                              <div className="h-12 w-12 rounded-xl bg-teal-50 border border-teal-100 flex items-center justify-center shrink-0 overflow-hidden text-2xl">
                                 {altImageUrl ? (
                                   <img
                                     src={altImageUrl}
@@ -829,31 +838,31 @@ export default function BookAppointmentPage() {
                                   <span>👨‍⚕️</span>
                                 )}
                               </div>
-                              <div>
-                                <div className="flex flex-wrap items-center gap-2">
-                                  <h4 className="text-base font-bold text-slate-900">
+                              <div className="min-w-0">
+                                <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
+                                  <h4 className="text-sm sm:text-base font-bold text-[#1E293B] break-words">
                                     {alt.name}
                                   </h4>
                                   {alt.is_same_area ? (
-                                    <span className="rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200 px-2.5 py-0.5 text-xs font-bold">
+                                    <span className="rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 px-2 py-0.5 text-[11px] font-bold">
                                       📍 Same Area ({alt.area})
                                     </span>
                                   ) : (
-                                    <span className="rounded-full bg-blue-100 text-blue-800 border border-blue-200 px-2.5 py-0.5 text-xs font-bold">
+                                    <span className="rounded-full bg-teal-50 text-teal-800 border border-teal-200 px-2 py-0.5 text-[11px] font-bold">
                                       📍 ~{alt.distance_display} away ({alt.area})
                                     </span>
                                   )}
                                 </div>
-                                <p className="text-xs text-blue-600 font-medium mt-0.5">
+                                <p className="text-xs text-[#0F766E] font-semibold mt-0.5">
                                   {alt.specialization}
                                 </p>
-                                <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-slate-500 mt-2">
-                                  <span className="font-semibold text-slate-700">
-                                    💰 Fee: Rs. {alt.consultation_fee}
+                                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-slate-500 mt-2">
+                                  <span className="font-bold text-slate-700">
+                                    Fee: Rs. {alt.consultation_fee}
                                   </span>
                                   <span>•</span>
                                   <span className="text-emerald-700 font-semibold">
-                                    🕒 Next Slot: {formatTime(alt.availability.next_available_slot)}
+                                    Slot: {formatTime(alt.availability.next_available_slot)}
                                   </span>
                                   <span>•</span>
                                   <span>
@@ -866,9 +875,9 @@ export default function BookAppointmentPage() {
 
                             <Link
                               href={`/doctor/${alt.id}/book`}
-                              className="self-start sm:self-center shrink-0 rounded-xl bg-blue-600 hover:bg-blue-700 text-white font-semibold px-4 py-2.5 text-xs transition inline-flex items-center gap-1.5 cursor-pointer shadow-xs"
+                              className="w-full sm:w-auto self-start sm:self-center shrink-0 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white font-bold px-4 py-2.5 text-xs transition inline-flex items-center justify-center gap-1.5 cursor-pointer shadow-xs min-h-[44px]"
                             >
-                              <span>📅 Book with this Doctor</span>
+                              <span>Book with this Doctor</span>
                               <span>→</span>
                             </Link>
                           </div>
@@ -882,44 +891,44 @@ export default function BookAppointmentPage() {
 
             {/* Reason */}
             <div>
-              <label className="block text-sm font-medium text-slate-700 mb-2">
-                Reason for Visit
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-2">
+                Reason for Consultation
               </label>
 
               <textarea
                 value={reason}
                 onChange={(e) => setReason(e.target.value)}
-                placeholder="Example: Fever, checkup, headache..."
-                rows={4}
-                className="w-full rounded-xl border border-slate-300 px-4 py-3 outline-none resize-none focus:border-blue-500 focus:ring-2 focus:ring-blue-100"
+                placeholder="Briefly describe your symptoms or visit purpose (e.g., chest pain, routine checkup, fever)..."
+                rows={3}
+                className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-base sm:text-sm text-[#1E293B] outline-none resize-none transition focus:border-[#0F766E] focus:ring-4 focus:ring-teal-500/10 placeholder:text-slate-400"
               />
             </div>
 
             {/* ==========================================
                 Doctor Payment Methods Section
             ========================================== */}
-            <div className="rounded-2xl border border-slate-200 bg-slate-50 p-5 sm:p-6">
+            <div className="rounded-2xl border border-slate-200/80 bg-slate-50 p-4 sm:p-6">
               <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2 mb-3">
                 <div className="flex items-center gap-2">
                   <span className="text-xl">💳</span>
-                  <h3 className="text-base font-bold text-slate-900">
-                    Payment Information
+                  <h3 className="text-sm sm:text-base font-bold text-[#1E293B]">
+                    Payment Methods & Instructions
                   </h3>
                 </div>
-                <span className="text-xs font-semibold text-slate-600 bg-white px-3 py-1 rounded-full border border-slate-200 self-start sm:self-auto">
-                  Consultation Fee: Rs. {doctor?.consultation_fee}
+                <span className="text-xs font-bold text-[#0F766E] bg-white px-3 py-1 rounded-full border border-slate-200 self-start sm:self-auto">
+                  Fee: Rs. {parseFloat(doctor?.consultation_fee || "0").toLocaleString()}
                 </span>
               </div>
 
               <p className="text-xs text-slate-500 mb-4 leading-relaxed">
-                Pay the fee directly to the doctor using any of the available payment methods below:
+                Pay directly to the doctor upon consultation or using their listed accounts:
               </p>
 
               {loadingPaymentMethods ? (
                 <div className="rounded-xl border border-slate-200 bg-white p-5 text-center">
-                  <div className="h-5 w-5 mx-auto animate-spin rounded-full border-2 border-blue-200 border-t-blue-600 mb-2" />
+                  <div className="h-5 w-5 mx-auto animate-spin rounded-full border-2 border-teal-200 border-t-[#0F766E] mb-2" />
                   <p className="text-xs text-slate-500">
-                    Loading payment methods...
+                    Loading verified payment methods...
                   </p>
                 </div>
               ) : paymentError ? (
@@ -930,11 +939,11 @@ export default function BookAppointmentPage() {
                 <div className="rounded-xl border border-slate-200 bg-white p-4 text-sm text-slate-700 flex items-start gap-3">
                   <span className="text-2xl shrink-0">💵</span>
                   <div>
-                    <p className="font-semibold text-slate-800">
-                      Cash Payment at Clinic
+                    <p className="font-bold text-slate-800 text-xs sm:text-sm">
+                      Cash Payment at Clinic Reception
                     </p>
                     <p className="text-xs text-slate-500 mt-1 leading-relaxed">
-                      This doctor accepts payment in cash at the clinic upon arrival. Online payment accounts have not been listed.
+                      Pay consultation fee in cash upon token verification at the clinic.
                     </p>
                   </div>
                 </div>
@@ -949,19 +958,19 @@ export default function BookAppointmentPage() {
 
             {/* Success Message */}
             {message && (
-              <div className="rounded-xl bg-green-50 border border-green-200 px-4 py-3 text-green-700">
+              <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-4 py-3.5 text-xs sm:text-sm font-semibold text-emerald-800 break-words">
                 {message}
               </div>
             )}
 
             {/* Error Message */}
             {error && (
-              <div className="rounded-xl bg-red-50 border border-red-200 px-4 py-3 text-red-600">
+              <div className="rounded-xl bg-rose-50 border border-rose-200 px-4 py-3.5 text-xs sm:text-sm font-semibold text-rose-700 break-words">
                 {error}
               </div>
             )}
 
-            {/* Button */}
+            {/* Submit Button */}
             <button
               type="submit"
               disabled={
@@ -973,9 +982,16 @@ export default function BookAppointmentPage() {
                 !time ||
                 !selectedDayAvailability
               }
-              className="w-full rounded-xl bg-blue-600 px-4 py-3 font-semibold text-white hover:bg-blue-700 disabled:cursor-not-allowed disabled:opacity-60"
+              className="w-full min-h-[44px] rounded-xl bg-[#0F766E] hover:bg-[#115E59] px-6 py-3.5 text-sm font-bold text-white shadow-md shadow-teal-700/20 transition active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer flex items-center justify-center gap-2"
             >
-              {booking ? "Booking Appointment..." : "📅 Book Appointment"}
+              {booking ? (
+                <>
+                  <div className="h-4 w-4 rounded-full border-2 border-white/30 border-t-white animate-spin" />
+                  <span>Confirming Appointment...</span>
+                </>
+              ) : (
+                <span>Confirm Appointment Booking</span>
+              )}
             </button>
           </form>
         </div>
@@ -1067,7 +1083,7 @@ function PaymentMethodCard({ method }: { method: PaymentMethod }) {
         {method.account_number && (
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 sm:gap-2">
             <span className="text-xs text-slate-500">Account / Mobile No:</span>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2">
               <span className="font-mono font-bold text-slate-900 tracking-wider">
                 {method.account_number}
               </span>
@@ -1079,7 +1095,7 @@ function PaymentMethodCard({ method }: { method: PaymentMethod }) {
                     `acc-${method.id}`
                   )
                 }
-                className="inline-flex items-center gap-1 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 px-2 py-0.5 text-xs font-medium transition cursor-pointer"
+                className="inline-flex items-center gap-1 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 px-2 py-1 text-xs font-medium transition cursor-pointer min-h-[32px]"
                 title="Copy account number"
               >
                 {copiedKey === `acc-${method.id}` ? (
@@ -1095,7 +1111,7 @@ function PaymentMethodCard({ method }: { method: PaymentMethod }) {
         {method.iban && (
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-1 sm:gap-2">
             <span className="text-xs text-slate-500">IBAN:</span>
-            <div className="flex items-center gap-2">
+            <div className="flex flex-wrap items-center gap-2 min-w-0">
               <span className="font-mono text-xs font-bold text-slate-900 tracking-wider break-all">
                 {method.iban}
               </span>
@@ -1104,7 +1120,7 @@ function PaymentMethodCard({ method }: { method: PaymentMethod }) {
                 onClick={() =>
                   handleCopy(method.iban || "", `iban-${method.id}`)
                 }
-                className="inline-flex items-center gap-1 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 px-2 py-0.5 text-xs font-medium transition cursor-pointer shrink-0"
+                className="inline-flex items-center gap-1 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 px-2 py-1 text-xs font-medium transition cursor-pointer shrink-0 min-h-[32px]"
                 title="Copy IBAN"
               >
                 {copiedKey === `iban-${method.id}` ? (

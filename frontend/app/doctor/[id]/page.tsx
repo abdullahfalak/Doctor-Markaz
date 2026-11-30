@@ -304,20 +304,20 @@ export default function DoctorProfilePage() {
           Header
       ======================================= */}
       <header className="bg-white/95 backdrop-blur-md border-b border-slate-200/80 sticky top-0 z-40">
-        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-4 flex items-center justify-between">
-          <Link href="/" className="flex items-center gap-2.5 group">
-            <div className="h-9 w-9 rounded-xl bg-gradient-to-tr from-[#0F766E] to-[#14B8A6] flex items-center justify-center text-white shadow-xs">
-              <IconCrossMed className="w-5 h-5" />
+        <div className="max-w-6xl mx-auto px-4 sm:px-6 py-3 sm:py-4 flex items-center justify-between">
+          <Link href="/" className="flex items-center gap-2 sm:gap-2.5 group min-w-0">
+            <div className="h-8 w-8 sm:h-9 sm:w-9 rounded-xl bg-gradient-to-tr from-[#0F766E] to-[#14B8A6] flex items-center justify-center text-white shadow-xs shrink-0">
+              <IconCrossMed className="w-4 h-4 sm:w-5 sm:h-5" />
             </div>
-            <span className="text-xl font-extrabold text-[#1E293B] tracking-tight">
+            <span className="text-lg sm:text-xl font-extrabold text-[#1E293B] tracking-tight truncate">
               Doctor <span className="text-[#0F766E]">Markaz</span>
             </span>
           </Link>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             <Link
               href="/dashboard"
-              className="text-xs sm:text-sm font-semibold text-slate-600 hover:text-[#0F766E] transition"
+              className="text-xs sm:text-sm font-semibold text-slate-600 hover:text-[#0F766E] transition px-2 py-1"
             >
               Patient Dashboard
             </Link>
@@ -335,12 +335,12 @@ export default function DoctorProfilePage() {
       {/* ======================================
           Navigation Breadcrumb
       ======================================= */}
-      <div className="max-w-6xl mx-auto px-4 sm:px-6 pt-6">
+      <div className="max-w-6xl mx-auto px-4 sm:px-6 pt-4 sm:pt-6">
         <Link
           href="/"
-          className="inline-flex items-center gap-2 text-xs sm:text-sm font-semibold text-[#0F766E] hover:text-[#115E59] transition"
+          className="inline-flex items-center gap-1.5 sm:gap-2 text-xs sm:text-sm font-semibold text-[#0F766E] hover:text-[#115E59] transition"
         >
-          <IconArrowLeft className="w-4 h-4" />
+          <IconArrowLeft className="w-3.5 h-3.5 sm:w-4 sm:h-4" />
           <span>Back to Verified Doctors Directory</span>
         </Link>
       </div>
@@ -348,17 +348,17 @@ export default function DoctorProfilePage() {
       {/* ======================================
           Doctor Profile Main Container
       ======================================= */}
-      <section className="max-w-6xl mx-auto px-4 sm:px-6 py-6">
-        <div className="bg-white rounded-3xl border border-slate-200/80 shadow-sm overflow-hidden">
+      <section className="max-w-6xl mx-auto px-4 sm:px-6 py-4 sm:py-6">
+        <div className="bg-white rounded-2xl sm:rounded-3xl border border-slate-200/80 shadow-sm overflow-hidden">
 
           {/* Top Profile Banner */}
-          <div className="p-6 sm:p-8 lg:p-10 border-b border-slate-100 bg-gradient-to-b from-teal-50/30 to-white">
-            <div className="flex flex-col sm:flex-row gap-6 lg:gap-8 items-start justify-between">
+          <div className="p-4 sm:p-8 lg:p-10 border-b border-slate-100 bg-gradient-to-b from-teal-50/30 to-white">
+            <div className="flex flex-col sm:flex-row gap-5 sm:gap-6 lg:gap-8 items-start justify-between">
               
-              <div className="flex flex-col sm:flex-row gap-5 lg:gap-6 items-start">
+              <div className="flex flex-col sm:flex-row gap-4 sm:gap-5 lg:gap-6 items-start w-full sm:w-auto">
                 
                 {/* Doctor Avatar */}
-                <div className="w-24 h-24 sm:w-28 sm:h-28 lg:w-32 lg:h-32 rounded-3xl overflow-hidden bg-gradient-to-br from-teal-50 to-teal-100 border border-teal-200/80 flex items-center justify-center shrink-0 shadow-xs">
+                <div className="w-20 h-20 sm:w-28 sm:h-28 lg:w-32 lg:h-32 rounded-2xl sm:rounded-3xl overflow-hidden bg-gradient-to-br from-teal-50 to-teal-100 border border-teal-200/80 flex items-center justify-center shrink-0 shadow-xs">
                   {imageUrl ? (
                     <img
                       src={imageUrl}
@@ -367,10 +367,10 @@ export default function DoctorProfilePage() {
                     />
                   ) : (
                     <div className="text-center">
-                      <span className="font-extrabold text-[#0F766E] text-2xl sm:text-3xl block leading-none">
+                      <span className="font-extrabold text-[#0F766E] text-xl sm:text-3xl block leading-none">
                         {initials}
                       </span>
-                      <span className="text-[11px] font-bold text-teal-700/80 tracking-wider">
+                      <span className="text-[10px] sm:text-[11px] font-bold text-teal-700/80 tracking-wider">
                         MD
                       </span>
                     </div>
@@ -378,26 +378,26 @@ export default function DoctorProfilePage() {
                 </div>
 
                 {/* Doctor Details */}
-                <div className="flex-1 min-w-0">
+                <div className="flex-1 min-w-0 w-full sm:w-auto">
                   
                   {/* Verified Badge and Name */}
                   <div className="flex flex-wrap items-center gap-2 sm:gap-3">
-                    <h1 className="text-2xl sm:text-3xl lg:text-4xl font-extrabold text-[#1E293B] tracking-tight">
+                    <h1 className="text-xl sm:text-3xl lg:text-4xl font-extrabold text-[#1E293B] tracking-tight break-words">
                       {doctor.name}
                     </h1>
 
                     {/* PMDC Verification — ONLY shown when actual database field is true */}
                     {doctor.is_verified && (
-                      <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-200 px-3 py-1 text-xs font-bold text-emerald-700 shadow-2xs">
-                        <IconShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
+                      <span className="inline-flex items-center gap-1 sm:gap-1.5 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 sm:px-3 py-0.5 sm:py-1 text-[11px] sm:text-xs font-bold text-emerald-700 shadow-2xs">
+                        <IconShieldCheck className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-emerald-600" />
                         <span>PMDC Verified</span>
                       </span>
                     )}
                   </div>
 
                   {/* Specialization Pill */}
-                  <div className="mt-2 flex flex-wrap items-center gap-2.5">
-                    <span className="inline-flex items-center gap-1 rounded-lg bg-teal-50 border border-teal-200/70 px-3 py-1 text-xs sm:text-sm font-bold text-[#0F766E]">
+                  <div className="mt-2 flex flex-wrap items-center gap-2 sm:gap-2.5">
+                    <span className="inline-flex items-center gap-1 rounded-lg bg-teal-50 border border-teal-200/70 px-2.5 sm:px-3 py-1 text-xs sm:text-sm font-bold text-[#0F766E]">
                       {doctor.specialization}
                     </span>
                     <span className="text-slate-300">•</span>
@@ -409,11 +409,11 @@ export default function DoctorProfilePage() {
                   {/* Locality & Clinic Meta */}
                   <div className="mt-3 flex flex-wrap items-center gap-y-1.5 gap-x-4 text-xs sm:text-sm text-slate-500">
                     <div className="flex items-center gap-1.5">
-                      <IconLocation className="w-4 h-4 text-slate-400" />
+                      <IconLocation className="w-4 h-4 text-slate-400 shrink-0" />
                       <span>{doctor.area}, Khyber Pakhtunkhwa</span>
                     </div>
                     <div className="flex items-center gap-1.5">
-                      <IconHospital className="w-4 h-4 text-slate-400" />
+                      <IconHospital className="w-4 h-4 text-slate-400 shrink-0" />
                       <span className="font-medium text-slate-700">{doctor.clinic_name}</span>
                     </div>
                   </div>
@@ -425,16 +425,16 @@ export default function DoctorProfilePage() {
                         {[1, 2, 3, 4, 5].map((s) => (
                           <IconStar
                             key={s}
-                            className="w-4 h-4"
+                            className="w-3.5 h-3.5 sm:w-4 sm:h-4"
                             filled={s <= Math.round(averageRating)}
                           />
                         ))}
                       </div>
-                      <span className="font-extrabold text-[#1E293B] text-sm">
+                      <span className="font-extrabold text-[#1E293B] text-xs sm:text-sm">
                         {averageRating.toFixed(1)}
                       </span>
                       <span className="text-slate-400 text-xs">
-                        ({totalReviews} verified patient review{totalReviews !== 1 ? "s" : ""})
+                        ({totalReviews} review{totalReviews !== 1 ? "s" : ""})
                       </span>
                     </div>
                   )}
@@ -465,7 +465,7 @@ export default function DoctorProfilePage() {
           </div>
 
           {/* Body Section */}
-          <div className="p-6 sm:p-8 lg:p-10 space-y-10">
+          <div className="p-4 sm:p-8 lg:p-10 space-y-8 sm:space-y-10">
             
             {/* ── Key Practice Info Grid ── */}
             <div>
@@ -725,12 +725,12 @@ export default function DoctorProfilePage() {
             </div>
 
             {/* ── Mid-Page Booking Reassurance Card ── */}
-            <div className="rounded-3xl bg-gradient-to-r from-teal-50 via-slate-50 to-teal-50/50 border border-teal-200/60 p-6 sm:p-8 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-6">
+            <div className="rounded-2xl sm:rounded-3xl bg-gradient-to-r from-teal-50 via-slate-50 to-teal-50/50 border border-teal-200/60 p-5 sm:p-8 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-5 sm:gap-6">
               <div>
                 <span className="text-xs font-bold uppercase tracking-wider text-[#0F766E] block mb-1">
                   PATIENT CONSULTATION
                 </span>
-                <h3 className="text-xl sm:text-2xl font-extrabold text-[#1E293B]">
+                <h3 className="text-lg sm:text-2xl font-extrabold text-[#1E293B]">
                   Schedule Your Visit with {doctor.name}
                 </h3>
                 <p className="text-slate-600 text-xs sm:text-sm mt-1 max-w-xl">
@@ -740,7 +740,7 @@ export default function DoctorProfilePage() {
 
               <Link
                 href={`/doctor/${doctor.id}/book`}
-                className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#0F766E] hover:bg-[#115E59] px-7 py-3.5 text-sm font-bold text-white shadow-md shadow-teal-700/20 transition active:scale-[0.99] shrink-0"
+                className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl bg-[#0F766E] hover:bg-[#115E59] px-6 py-3.5 text-sm font-bold text-white shadow-md shadow-teal-700/20 transition active:scale-[0.99] shrink-0"
               >
                 <IconCalendar className="w-4 h-4" />
                 <span>Book Appointment Now</span>
@@ -891,17 +891,17 @@ export default function DoctorProfilePage() {
       {/* ======================================
           Mobile Sticky Bottom Booking Bar
       ======================================= */}
-      <div className="fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200/90 p-3 sm:hidden shadow-lg flex items-center justify-between gap-3">
-        <div>
-          <span className="text-[11px] text-slate-400 font-medium block">Consultation Fee</span>
-          <span className="text-base font-extrabold text-[#1E293B]">
+      <div className="fixed bottom-0 left-0 right-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200/90 px-4 py-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] sm:hidden shadow-lg flex items-center justify-between gap-3">
+        <div className="min-w-0">
+          <span className="text-[10px] text-slate-400 font-medium block uppercase tracking-wider">Fee</span>
+          <span className="text-sm sm:text-base font-extrabold text-[#1E293B] truncate block">
             Rs. {parseFloat(doctor.consultation_fee || "0").toLocaleString()}
           </span>
         </div>
 
         <Link
           href={`/doctor/${doctor.id}/book`}
-          className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] px-5 py-2.5 text-xs font-bold text-white shadow-md shadow-teal-700/20 transition active:scale-95"
+          className="min-h-[44px] inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] px-5 py-2.5 text-xs font-bold text-white shadow-md shadow-teal-700/20 transition active:scale-95 shrink-0"
         >
           <IconCalendar className="w-4 h-4" />
           <span>Book Appointment</span>

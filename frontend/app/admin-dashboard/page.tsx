@@ -1009,33 +1009,42 @@ export default function AdminDashboard() {
   }
 
   return (
-    <main className="min-h-screen bg-gray-100">
-      <header className="sticky top-0 z-20 border-b bg-white shadow-sm">
-        <div className="mx-auto flex max-w-7xl items-center justify-between px-6 py-4">
-          <div>
-            <h1 className="text-2xl font-bold text-blue-600">
-              Doctor Markaz
-            </h1>
-            <p className="text-sm text-gray-500">Admin Dashboard</p>
+    <main className="min-h-screen bg-[#F8FAFC] text-[#1E293B] antialiased pb-16">
+      <header className="sticky top-0 z-20 border-b border-slate-200/80 bg-white/95 backdrop-blur-md shadow-xs">
+        <div className="mx-auto flex max-w-7xl items-center justify-between px-4 sm:px-6 py-3 sm:py-4">
+          <div className="flex items-center gap-2.5 min-w-0">
+            <div className="h-8 w-8 sm:h-9 sm:w-9 rounded-xl bg-gradient-to-tr from-[#0F766E] to-[#14B8A6] flex items-center justify-center text-white shadow-xs shrink-0">
+              <svg className="w-4 h-4 sm:w-5 sm:h-5" viewBox="0 0 24 24" fill="currentColor">
+                <path d="M10.5 3.75a1.5 1.5 0 013 0v4.5h4.5a1.5 1.5 0 010 3h-4.5v4.5a1.5 1.5 0 01-3 0v-4.5h-4.5a1.5 1.5 0 010-3h4.5v-4.5z" />
+              </svg>
+            </div>
+            <div className="min-w-0">
+              <h1 className="text-base sm:text-xl font-extrabold text-[#1E293B] tracking-tight block leading-none truncate">
+                Doctor <span className="text-[#0F766E]">Markaz</span>
+              </h1>
+              <p className="text-[9px] sm:text-[10px] font-bold text-teal-700 uppercase tracking-widest block mt-0.5">
+                Admin Portal
+              </p>
+            </div>
           </div>
 
           <button
             onClick={logout}
-            className="rounded-lg bg-red-500 px-5 py-2 font-medium text-white transition hover:bg-red-600"
+            className="rounded-xl border border-rose-200 bg-white px-3.5 py-2 text-xs sm:text-sm font-bold text-rose-600 hover:bg-rose-50 transition cursor-pointer shrink-0"
           >
-            Logout
+            Sign Out
           </button>
         </div>
       </header>
 
-      <div className="mx-auto max-w-7xl px-6 py-8">
+      <div className="mx-auto max-w-7xl px-4 sm:px-6 py-6 sm:py-8">
         {message && (
-          <div className="mb-6 flex items-start justify-between gap-4 rounded-xl border border-green-200 bg-green-100 px-4 py-3 text-green-800">
-            <p>{message}</p>
+          <div className="mb-6 flex items-start justify-between gap-4 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs sm:text-sm text-emerald-800 break-words">
+            <p className="flex-1">{message}</p>
             <button
               type="button"
               onClick={() => setMessage("")}
-              className="font-bold"
+              className="font-bold text-emerald-800 hover:text-emerald-950 px-1"
               aria-label="Dismiss message"
             >
               ×
@@ -1044,42 +1053,42 @@ export default function AdminDashboard() {
         )}
 
         {/* Statistics */}
-        <section className="mb-10 grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-6">
+        <section className="mb-8 sm:mb-10 grid grid-cols-2 gap-3 sm:gap-4 sm:grid-cols-3 xl:grid-cols-6">
           {[
             {
               label: "Doctors",
               value: stats?.total_doctors ?? 0,
-              color: "text-gray-800",
+              color: "text-slate-800",
             },
             {
               label: "Verified Doctors",
               value: stats?.verified_doctors ?? 0,
-              color: "text-green-600",
+              color: "text-emerald-700",
             },
             {
               label: "Patients",
               value: stats?.total_patients ?? 0,
-              color: "text-gray-800",
+              color: "text-slate-800",
             },
             {
               label: "Appointments",
               value: stats?.total_appointments ?? 0,
-              color: "text-gray-800",
+              color: "text-slate-800",
             },
             {
               label: "Pending",
               value: stats?.pending_appointments ?? 0,
-              color: "text-yellow-600",
+              color: "text-amber-600",
             },
             {
               label: "Confirmed",
               value: stats?.confirmed_appointments ?? 0,
-              color: "text-blue-600",
+              color: "text-[#0F766E]",
             },
           ].map((item) => (
-            <div key={item.label} className="rounded-2xl border bg-white p-5 shadow-sm">
-              <p className="text-sm text-gray-500">{item.label}</p>
-              <h2 className={`mt-2 text-3xl font-bold ${item.color}`}>
+            <div key={item.label} className="rounded-xl sm:rounded-2xl border border-slate-200/80 bg-white p-3.5 sm:p-5 shadow-2xs">
+              <p className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-slate-500 truncate">{item.label}</p>
+              <h2 className={`mt-1 sm:mt-2 text-xl sm:text-3xl font-black ${item.color}`}>
                 {item.value}
               </h2>
             </div>
@@ -1087,28 +1096,28 @@ export default function AdminDashboard() {
         </section>
 
         {/* Doctor Management */}
-        <section className="mb-10 overflow-hidden rounded-2xl border bg-white shadow-sm">
-          <div className="flex flex-col gap-4 border-b px-6 py-5 sm:flex-row sm:items-center sm:justify-between">
+        <section className="mb-8 sm:mb-10 overflow-hidden rounded-2xl sm:rounded-3xl border border-slate-200/80 bg-white shadow-sm">
+          <div className="flex flex-col gap-3 sm:gap-4 border-b border-slate-100 p-4 sm:px-6 sm:py-5 sm:flex-row sm:items-center sm:justify-between">
             <div>
-              <h2 className="text-xl font-bold text-gray-800">
+              <h2 className="text-lg sm:text-xl font-bold text-[#1E293B]">
                 Doctor Management
               </h2>
-              <p className="mt-1 text-sm text-gray-500">
+              <p className="mt-0.5 text-xs text-slate-500">
                 Doctors ko add, edit aur verify karein.
               </p>
             </div>
 
             <button
               onClick={openAddDoctor}
-              className="rounded-lg bg-blue-600 px-5 py-2.5 font-medium text-white transition hover:bg-blue-700"
+              className="w-full sm:w-auto inline-flex items-center justify-center rounded-xl bg-[#0F766E] hover:bg-[#115E59] px-4 py-2.5 text-xs sm:text-sm font-bold text-white shadow-xs transition min-h-[40px] cursor-pointer"
             >
               + Add Doctor
             </button>
           </div>
 
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto min-w-0 max-w-full">
             <table className="w-full text-left">
-              <thead className="bg-gray-50">
+              <thead className="bg-slate-50 border-b border-slate-200/70">
                 <tr>
                   {[
                     "Doctor",
@@ -1121,7 +1130,7 @@ export default function AdminDashboard() {
                   ].map((heading) => (
                     <th
                       key={heading}
-                      className="whitespace-nowrap px-6 py-4 text-sm font-semibold text-gray-600"
+                      className="whitespace-nowrap px-4 sm:px-6 py-3.5 text-xs font-bold uppercase tracking-wider text-slate-600"
                     >
                       {heading}
                     </th>
@@ -1129,70 +1138,70 @@ export default function AdminDashboard() {
                 </tr>
               </thead>
 
-              <tbody>
+              <tbody className="divide-y divide-slate-100">
                 {doctors.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="px-6 py-8 text-center text-gray-500">
+                    <td colSpan={7} className="px-6 py-8 text-center text-xs sm:text-sm text-slate-400">
                       No doctors found.
                     </td>
                   </tr>
                 ) : (
                   doctors.map((doctor) => (
-                    <tr key={doctor.id} className="border-t hover:bg-gray-50">
-                      <td className="px-6 py-4">
+                    <tr key={doctor.id} className="hover:bg-slate-50/70 transition">
+                      <td className="px-4 sm:px-6 py-3.5">
                         <div className="flex items-center gap-3">
                           {getImageUrl(doctor.profile_image) ? (
                             <img
                               src={getImageUrl(doctor.profile_image)!}
                               alt={doctor.name}
-                              className="h-11 w-11 rounded-full border object-cover"
+                              className="h-10 w-10 rounded-full border border-teal-200/60 object-cover shrink-0"
                             />
                           ) : (
-                            <div className="flex h-11 w-11 items-center justify-center rounded-full bg-blue-100 font-bold text-blue-600">
+                            <div className="flex h-10 w-10 items-center justify-center rounded-full bg-teal-50 border border-teal-200/60 font-bold text-[#0F766E] text-xs shrink-0">
                               {doctor.name?.charAt(0)?.toUpperCase() || "D"}
                             </div>
                           )}
 
-                          <div>
-                            <p className="font-semibold text-gray-800">
+                          <div className="min-w-0">
+                            <p className="font-bold text-slate-900 text-xs sm:text-sm truncate">
                               {doctor.name}
                             </p>
-                            <p className="text-sm text-gray-500">
+                            <p className="text-[11px] text-slate-500 truncate">
                               {doctor.qualification || "N/A"}
                             </p>
                           </div>
                         </div>
                       </td>
 
-                      <td className="whitespace-nowrap px-6 py-4 text-gray-700">
+                      <td className="whitespace-nowrap px-4 sm:px-6 py-3.5 text-xs sm:text-sm text-slate-700">
                         {doctor.phone}
                       </td>
-                      <td className="px-6 py-4 text-gray-700">
+                      <td className="px-4 sm:px-6 py-3.5 text-xs sm:text-sm text-slate-700 whitespace-nowrap">
                         {doctor.specialization || "N/A"}
                       </td>
-                      <td className="px-6 py-4 text-gray-700">
+                      <td className="px-4 sm:px-6 py-3.5 text-xs sm:text-sm text-slate-700 whitespace-nowrap">
                         {doctor.area || "N/A"}
                       </td>
-                      <td className="whitespace-nowrap px-6 py-4 text-gray-700">
+                      <td className="whitespace-nowrap px-4 sm:px-6 py-3.5 text-xs sm:text-sm font-semibold text-slate-800">
                         Rs. {doctor.consultation_fee}
                       </td>
-                      <td className="px-6 py-4">
+                      <td className="px-4 sm:px-6 py-3.5 whitespace-nowrap">
                         {doctor.is_verified ? (
-                          <span className="inline-flex rounded-full bg-green-100 px-3 py-1 text-sm font-medium text-green-700">
+                          <span className="inline-flex rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-xs font-bold text-emerald-800">
                             Verified
                           </span>
                         ) : (
-                          <span className="inline-flex rounded-full bg-yellow-100 px-3 py-1 text-sm font-medium text-yellow-700">
+                          <span className="inline-flex rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 text-xs font-bold text-amber-800">
                             Pending
                           </span>
                         )}
                       </td>
-                      <td className="px-6 py-4">
-                        <div className="flex flex-wrap gap-2">
+                      <td className="px-4 sm:px-6 py-3.5 whitespace-nowrap">
+                        <div className="flex flex-wrap gap-1.5">
                           <button
                             type="button"
                             onClick={() => openEditDoctor(doctor)}
-                            className="rounded-lg bg-blue-600 px-3 py-2 text-sm font-medium text-white transition hover:bg-blue-700"
+                            className="rounded-lg bg-[#0F766E] px-3 py-1.5 text-xs font-bold text-white transition hover:bg-[#115E59]"
                           >
                             Edit
                           </button>
@@ -1201,7 +1210,7 @@ export default function AdminDashboard() {
                             <button
                               type="button"
                               onClick={() => verifyDoctor(doctor.id, false)}
-                              className="rounded-lg bg-red-500 px-3 py-2 text-sm font-medium text-white transition hover:bg-red-600"
+                              className="rounded-lg bg-rose-50 border border-rose-200 px-3 py-1.5 text-xs font-bold text-rose-700 transition hover:bg-rose-100"
                             >
                               Unverify
                             </button>
@@ -1209,7 +1218,7 @@ export default function AdminDashboard() {
                             <button
                               type="button"
                               onClick={() => verifyDoctor(doctor.id, true)}
-                              className="rounded-lg bg-green-600 px-3 py-2 text-sm font-medium text-white transition hover:bg-green-700"
+                              className="rounded-lg bg-emerald-600 px-3 py-1.5 text-xs font-bold text-white transition hover:bg-emerald-700"
                             >
                               Verify
                             </button>
@@ -1218,7 +1227,7 @@ export default function AdminDashboard() {
                           <button
                             type="button"
                             onClick={() => void openDeleteConfirm(doctor)}
-                            className="rounded-lg bg-gray-100 px-3 py-2 text-sm font-medium text-gray-700 transition hover:bg-gray-200"
+                            className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 text-xs font-bold text-slate-600 transition hover:bg-slate-50"
                           >
                             Delete
                           </button>
@@ -1233,22 +1242,22 @@ export default function AdminDashboard() {
         </section>
 
         {/* Patients */}
-        <section className="mb-10 overflow-hidden rounded-2xl border bg-white shadow-sm">
-          <div className="border-b px-6 py-5">
-            <h2 className="text-xl font-bold text-gray-800">Patients</h2>
-            <p className="mt-1 text-sm text-gray-500">
+        <section className="mb-8 sm:mb-10 overflow-hidden rounded-2xl sm:rounded-3xl border border-slate-200/80 bg-white shadow-sm">
+          <div className="border-b border-slate-100 p-4 sm:px-6 sm:py-5">
+            <h2 className="text-lg sm:text-xl font-bold text-[#1E293B]">Patients</h2>
+            <p className="mt-0.5 text-xs text-slate-500">
               Registered patients in Doctor Markaz.
             </p>
           </div>
 
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto min-w-0 max-w-full">
             <table className="w-full text-left">
-              <thead className="bg-gray-50">
+              <thead className="bg-slate-50 border-b border-slate-200/70">
                 <tr>
                   {["Name", "Phone", "Email", "Registered"].map((heading) => (
                     <th
                       key={heading}
-                      className="whitespace-nowrap px-6 py-4 text-sm font-semibold text-gray-600"
+                      className="whitespace-nowrap px-4 sm:px-6 py-3.5 text-xs font-bold uppercase tracking-wider text-slate-600"
                     >
                       {heading}
                     </th>
@@ -1256,26 +1265,26 @@ export default function AdminDashboard() {
                 </tr>
               </thead>
 
-              <tbody>
+              <tbody className="divide-y divide-slate-100">
                 {patients.length === 0 ? (
                   <tr>
-                    <td colSpan={4} className="px-6 py-8 text-center text-gray-500">
+                    <td colSpan={4} className="px-6 py-8 text-center text-xs sm:text-sm text-slate-400">
                       No patients found.
                     </td>
                   </tr>
                 ) : (
                   patients.map((patient) => (
-                    <tr key={patient.id} className="border-t hover:bg-gray-50">
-                      <td className="px-6 py-4 font-semibold text-gray-800">
+                    <tr key={patient.id} className="hover:bg-slate-50/70 transition">
+                      <td className="px-4 sm:px-6 py-3.5 font-bold text-slate-900 text-xs sm:text-sm">
                         {patient.name}
                       </td>
-                      <td className="whitespace-nowrap px-6 py-4 text-gray-700">
+                      <td className="whitespace-nowrap px-4 sm:px-6 py-3.5 text-xs sm:text-sm text-slate-700">
                         {patient.phone}
                       </td>
-                      <td className="px-6 py-4 text-gray-700">
+                      <td className="px-4 sm:px-6 py-3.5 text-xs sm:text-sm text-slate-700">
                         {patient.email || "N/A"}
                       </td>
-                      <td className="whitespace-nowrap px-6 py-4 text-gray-700">
+                      <td className="whitespace-nowrap px-4 sm:px-6 py-3.5 text-xs text-slate-500">
                         {formatDate(patient.created_at)}
                       </td>
                     </tr>
@@ -1287,19 +1296,19 @@ export default function AdminDashboard() {
         </section>
 
         {/* Appointments */}
-        <section className="mb-10 overflow-hidden rounded-2xl border bg-white shadow-sm">
-          <div className="border-b px-6 py-5">
-            <h2 className="text-xl font-bold text-gray-800">
+        <section className="mb-8 sm:mb-10 overflow-hidden rounded-2xl sm:rounded-3xl border border-slate-200/80 bg-white shadow-sm">
+          <div className="border-b border-slate-100 p-4 sm:px-6 sm:py-5">
+            <h2 className="text-lg sm:text-xl font-bold text-[#1E293B]">
               All Appointments
             </h2>
-            <p className="mt-1 text-sm text-gray-500">
+            <p className="mt-0.5 text-xs text-slate-500">
               Tamam patient appointments manage karein.
             </p>
           </div>
 
-          <div className="overflow-x-auto">
+          <div className="overflow-x-auto min-w-0 max-w-full">
             <table className="w-full text-left">
-              <thead className="bg-gray-50">
+              <thead className="bg-slate-50 border-b border-slate-200/70">
                 <tr>
                   {[
                     "Patient",
@@ -1312,7 +1321,7 @@ export default function AdminDashboard() {
                   ].map((heading) => (
                     <th
                       key={heading}
-                      className="whitespace-nowrap px-6 py-4 text-sm font-semibold text-gray-600"
+                      className="whitespace-nowrap px-4 sm:px-6 py-3.5 text-xs font-bold uppercase tracking-wider text-slate-600"
                     >
                       {heading}
                     </th>
@@ -1320,55 +1329,55 @@ export default function AdminDashboard() {
                 </tr>
               </thead>
 
-              <tbody>
+              <tbody className="divide-y divide-slate-100">
                 {appointments.length === 0 ? (
                   <tr>
-                    <td colSpan={7} className="px-6 py-8 text-center text-gray-500">
+                    <td colSpan={7} className="px-6 py-8 text-center text-xs sm:text-sm text-slate-400">
                       No appointments found.
                     </td>
                   </tr>
                 ) : (
                   appointments.map((appointment) => (
-                    <tr key={appointment.id} className="border-t hover:bg-gray-50">
-                      <td className="px-6 py-4">
-                        <p className="font-semibold text-gray-800">
+                    <tr key={appointment.id} className="hover:bg-slate-50/70 transition">
+                      <td className="px-4 sm:px-6 py-3.5">
+                        <p className="font-bold text-slate-900 text-xs sm:text-sm">
                           {appointment.patient_name}
                         </p>
-                        <p className="text-sm text-gray-500">
+                        <p className="text-[11px] text-slate-500">
                           {appointment.patient_phone}
                         </p>
                       </td>
 
-                      <td className="px-6 py-4">
-                        <p className="font-semibold text-gray-800">
+                      <td className="px-4 sm:px-6 py-3.5">
+                        <p className="font-bold text-slate-900 text-xs sm:text-sm">
                           {appointment.doctor_name}
                         </p>
                         {appointment.clinic_name && (
-                          <p className="text-sm text-gray-500">
+                          <p className="text-[11px] text-slate-500">
                             {appointment.clinic_name}
                           </p>
                         )}
                       </td>
 
-                      <td className="whitespace-nowrap px-6 py-4 text-gray-700">
+                      <td className="whitespace-nowrap px-4 sm:px-6 py-3.5 text-xs sm:text-sm text-slate-700">
                         {formatDate(appointment.appointment_date)}
                       </td>
-                      <td className="whitespace-nowrap px-6 py-4 text-gray-700">
+                      <td className="whitespace-nowrap px-4 sm:px-6 py-3.5 text-xs sm:text-sm text-slate-700">
                         {formatTime(appointment.appointment_time)}
                       </td>
-                      <td className="px-6 py-4 text-gray-700">
+                      <td className="px-4 sm:px-6 py-3.5 text-xs text-slate-700 max-w-xs truncate">
                         {appointment.reason || "N/A"}
                       </td>
-                      <td className="px-6 py-4">
+                      <td className="px-4 sm:px-6 py-3.5 whitespace-nowrap">
                         <span
-                          className={`inline-flex rounded-full px-3 py-1 text-sm font-medium capitalize ${getStatusClass(
+                          className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-bold capitalize ${getStatusClass(
                             appointment.status
                           )}`}
                         >
                           {appointment.status}
                         </span>
                       </td>
-                      <td className="px-6 py-4">
+                      <td className="px-4 sm:px-6 py-3.5 whitespace-nowrap">
                         <select
                           value={appointment.status}
                           onChange={(e) =>
@@ -1377,7 +1386,7 @@ export default function AdminDashboard() {
                               e.target.value
                             )
                           }
-                          className="rounded-lg border border-gray-300 bg-white px-3 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                          className="rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-semibold focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-teal-100"
                         >
                           <option value="pending">Pending</option>
                           <option value="confirmed">Confirmed</option>
@@ -1397,54 +1406,54 @@ export default function AdminDashboard() {
       {/* ═══════════════════════════════════════════════════
           MANAGE SPECIALIZATIONS & AREAS
       ═══════════════════════════════════════════════════ */}
-      <div className="mx-auto max-w-7xl px-6 pb-12">
+      <div className="mx-auto max-w-7xl px-4 sm:px-6 pb-12">
         <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
 
           {/* ─── Specializations ─────────────────────────── */}
-          <section className="overflow-hidden rounded-2xl border bg-white shadow-sm">
-            <div className="border-b px-6 py-5">
-              <h2 className="text-xl font-bold text-gray-800">
+          <section className="overflow-hidden rounded-2xl sm:rounded-3xl border border-slate-200/80 bg-white shadow-sm">
+            <div className="border-b border-slate-100 p-4 sm:px-6 sm:py-5">
+              <h2 className="text-lg sm:text-xl font-bold text-[#1E293B]">
                 Manage Specializations
               </h2>
-              <p className="mt-1 text-sm text-gray-500">
+              <p className="mt-0.5 text-xs text-slate-500">
                 Add, edit, or remove medical specializations.
               </p>
             </div>
 
-            <div className="p-6">
+            <div className="p-4 sm:p-6">
               {/* Messages */}
               {specError && (
-                <div className="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+                <div className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs sm:text-sm font-semibold text-rose-700">
                   {specError}
                 </div>
               )}
               {specMessage && (
-                <div className="mb-4 flex items-start justify-between gap-3 rounded-xl border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-700">
+                <div className="mb-4 flex items-start justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs sm:text-sm font-semibold text-emerald-800">
                   <span>{specMessage}</span>
                   <button
                     type="button"
                     onClick={() => setSpecMessage("")}
-                    className="font-bold"
+                    className="font-bold text-emerald-800 hover:text-emerald-950 px-1"
                     aria-label="Dismiss"
                   >×</button>
                 </div>
               )}
 
               {/* Add new */}
-              <div className="mb-5 flex gap-2">
+              <div className="mb-5 flex flex-col sm:flex-row gap-2">
                 <input
                   type="text"
                   value={specInput}
                   onChange={(e) => setSpecInput(e.target.value)}
                   onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void addSpecialization(); }}}
                   placeholder="New specialization name"
-                  className="flex-1 rounded-lg border border-gray-300 px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  className="flex-1 min-h-[44px] rounded-xl border border-slate-300 px-3.5 py-2.5 text-base sm:text-sm text-[#1E293B] focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-teal-100"
                 />
                 <button
                   type="button"
                   onClick={() => void addSpecialization()}
                   disabled={savingSpec}
-                  className="rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-blue-700 disabled:opacity-50"
+                  className="min-h-[44px] rounded-xl bg-[#0F766E] hover:bg-[#115E59] px-5 py-2.5 text-xs sm:text-sm font-bold text-white transition disabled:opacity-50 cursor-pointer"
                 >
                   {savingSpec ? "Adding…" : "+ Add"}
                 </button>
@@ -1453,14 +1462,14 @@ export default function AdminDashboard() {
               {/* List */}
               <div className="space-y-2">
                 {specList.length === 0 ? (
-                  <p className="py-4 text-center text-sm text-gray-400">
+                  <p className="py-4 text-center text-xs text-slate-400">
                     No specializations found.
                   </p>
                 ) : (
                   specList.map((spec) => (
                     <div
                       key={spec.id}
-                      className="flex items-center gap-2 rounded-xl border border-gray-100 bg-gray-50 px-4 py-2.5"
+                      className="flex flex-wrap sm:flex-nowrap items-center gap-2 rounded-xl border border-slate-100 bg-slate-50/70 p-3 sm:px-4 sm:py-2.5"
                     >
                       {editingSpecId === spec.id ? (
                         <>
@@ -1473,43 +1482,45 @@ export default function AdminDashboard() {
                               if (e.key === "Escape") cancelEditSpec();
                             }}
                             autoFocus
-                            className="flex-1 rounded-lg border border-blue-300 px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                            className="flex-1 min-h-[38px] rounded-lg border border-teal-300 px-3 py-1.5 text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-teal-100"
                           />
                           <button
                             type="button"
                             onClick={() => void saveEditSpec(spec.id)}
                             disabled={savingSpec}
-                            className="rounded-lg bg-green-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-green-700 disabled:opacity-50"
+                            className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
                           >
                             {savingSpec ? "…" : "Save"}
                           </button>
                           <button
                             type="button"
                             onClick={cancelEditSpec}
-                            className="rounded-lg border border-gray-300 px-3 py-1.5 text-sm text-gray-600 hover:bg-gray-100"
+                            className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100"
                           >
                             Cancel
                           </button>
                         </>
                       ) : (
                         <>
-                          <span className="flex-1 text-sm text-gray-800">
+                          <span className="flex-1 text-xs sm:text-sm font-semibold text-slate-800 min-w-0 truncate">
                             {spec.name}
                           </span>
-                          <button
-                            type="button"
-                            onClick={() => startEditSpec(spec)}
-                            className="rounded-lg bg-blue-50 px-3 py-1.5 text-sm font-medium text-blue-700 hover:bg-blue-100"
-                          >
-                            Edit
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void deleteSpecialization(spec.id, spec.name)}
-                            className="rounded-lg bg-red-50 px-3 py-1.5 text-sm font-medium text-red-600 hover:bg-red-100"
-                          >
-                            Delete
-                          </button>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => startEditSpec(spec)}
+                              className="rounded-lg bg-teal-50 px-3 py-1 text-xs font-bold text-[#0F766E] hover:bg-teal-100 transition"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void deleteSpecialization(spec.id, spec.name)}
+                              className="rounded-lg bg-rose-50 px-3 py-1 text-xs font-bold text-rose-600 hover:bg-rose-100 transition"
+                            >
+                              Delete
+                            </button>
+                          </div>
                         </>
                       )}
                     </div>
@@ -1520,50 +1531,50 @@ export default function AdminDashboard() {
           </section>
 
           {/* ─── Areas ───────────────────────────────────── */}
-          <section className="overflow-hidden rounded-2xl border bg-white shadow-sm">
-            <div className="border-b px-6 py-5">
-              <h2 className="text-xl font-bold text-gray-800">
+          <section className="overflow-hidden rounded-2xl sm:rounded-3xl border border-slate-200/80 bg-white shadow-sm">
+            <div className="border-b border-slate-100 p-4 sm:px-6 sm:py-5">
+              <h2 className="text-lg sm:text-xl font-bold text-[#1E293B]">
                 Manage Areas
               </h2>
-              <p className="mt-1 text-sm text-gray-500">
+              <p className="mt-0.5 text-xs text-slate-500">
                 Add, edit, or remove service areas.
               </p>
             </div>
 
-            <div className="p-6">
+            <div className="p-4 sm:p-6">
               {/* Messages */}
               {areaError && (
-                <div className="mb-4 rounded-xl border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-700">
+                <div className="mb-4 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs sm:text-sm font-semibold text-rose-700">
                   {areaError}
                 </div>
               )}
               {areaMessage && (
-                <div className="mb-4 flex items-start justify-between gap-3 rounded-xl border border-green-200 bg-green-50 px-4 py-3 text-sm text-green-700">
+                <div className="mb-4 flex items-start justify-between gap-3 rounded-xl border border-emerald-200 bg-emerald-50 px-4 py-3 text-xs sm:text-sm font-semibold text-emerald-800">
                   <span>{areaMessage}</span>
                   <button
                     type="button"
                     onClick={() => setAreaMessage("")}
-                    className="font-bold"
+                    className="font-bold text-emerald-800 hover:text-emerald-950 px-1"
                     aria-label="Dismiss"
                   >×</button>
                 </div>
               )}
 
               {/* Add new */}
-              <div className="mb-5 flex gap-2">
+              <div className="mb-5 flex flex-col sm:flex-row gap-2">
                 <input
                   type="text"
                   value={areaInput}
                   onChange={(e) => setAreaInput(e.target.value)}
                   onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void addArea(); }}}
                   placeholder="New area name"
-                  className="flex-1 rounded-lg border border-gray-300 px-3 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  className="flex-1 min-h-[44px] rounded-xl border border-slate-300 px-3.5 py-2.5 text-base sm:text-sm text-[#1E293B] focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-teal-100"
                 />
                 <button
                   type="button"
                   onClick={() => void addArea()}
                   disabled={savingArea}
-                  className="rounded-lg bg-blue-600 px-4 py-2.5 text-sm font-medium text-white transition hover:bg-blue-700 disabled:opacity-50"
+                  className="min-h-[44px] rounded-xl bg-[#0F766E] hover:bg-[#115E59] px-5 py-2.5 text-xs sm:text-sm font-bold text-white transition disabled:opacity-50 cursor-pointer"
                 >
                   {savingArea ? "Adding…" : "+ Add"}
                 </button>
@@ -1572,14 +1583,14 @@ export default function AdminDashboard() {
               {/* List */}
               <div className="space-y-2">
                 {areaList.length === 0 ? (
-                  <p className="py-4 text-center text-sm text-gray-400">
+                  <p className="py-4 text-center text-xs text-slate-400">
                     No areas found.
                   </p>
                 ) : (
                   areaList.map((area) => (
                     <div
                       key={area.id}
-                      className="flex items-center gap-2 rounded-xl border border-gray-100 bg-gray-50 px-4 py-2.5"
+                      className="flex flex-wrap sm:flex-nowrap items-center gap-2 rounded-xl border border-slate-100 bg-slate-50/70 p-3 sm:px-4 sm:py-2.5"
                     >
                       {editingAreaId === area.id ? (
                         <>
@@ -1592,43 +1603,45 @@ export default function AdminDashboard() {
                               if (e.key === "Escape") cancelEditArea();
                             }}
                             autoFocus
-                            className="flex-1 rounded-lg border border-blue-300 px-3 py-1.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500"
+                            className="flex-1 min-h-[38px] rounded-lg border border-teal-300 px-3 py-1.5 text-base sm:text-sm focus:outline-none focus:ring-2 focus:ring-teal-100"
                           />
                           <button
                             type="button"
                             onClick={() => void saveEditArea(area.id)}
                             disabled={savingArea}
-                            className="rounded-lg bg-green-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-green-700 disabled:opacity-50"
+                            className="rounded-lg bg-emerald-600 px-3.5 py-1.5 text-xs font-bold text-white hover:bg-emerald-700 disabled:opacity-50"
                           >
                             {savingArea ? "…" : "Save"}
                           </button>
                           <button
                             type="button"
                             onClick={cancelEditArea}
-                            className="rounded-lg border border-gray-300 px-3 py-1.5 text-sm text-gray-600 hover:bg-gray-100"
+                            className="rounded-lg border border-slate-300 px-3 py-1.5 text-xs font-semibold text-slate-600 hover:bg-slate-100"
                           >
                             Cancel
                           </button>
                         </>
                       ) : (
                         <>
-                          <span className="flex-1 text-sm text-gray-800">
+                          <span className="flex-1 text-xs sm:text-sm font-semibold text-slate-800 min-w-0 truncate">
                             {area.name}
                           </span>
-                          <button
-                            type="button"
-                            onClick={() => startEditArea(area)}
-                            className="rounded-lg bg-blue-50 px-3 py-1.5 text-sm font-medium text-blue-700 hover:bg-blue-100"
-                          >
-                            Edit
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void deleteArea(area.id, area.name)}
-                            className="rounded-lg bg-red-50 px-3 py-1.5 text-sm font-medium text-red-600 hover:bg-red-100"
-                          >
-                            Delete
-                          </button>
+                          <div className="flex items-center gap-1.5 shrink-0">
+                            <button
+                              type="button"
+                              onClick={() => startEditArea(area)}
+                              className="rounded-lg bg-teal-50 px-3 py-1 text-xs font-bold text-[#0F766E] hover:bg-teal-100 transition"
+                            >
+                              Edit
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void deleteArea(area.id, area.name)}
+                              className="rounded-lg bg-rose-50 px-3 py-1 text-xs font-bold text-rose-600 hover:bg-rose-100 transition"
+                            >
+                              Delete
+                            </button>
+                          </div>
                         </>
                       )}
                     </div>
@@ -1646,24 +1659,24 @@ export default function AdminDashboard() {
       ═══════════════════════════════════════════════ */}
       {deleteConfirm && (
         <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-md rounded-2xl bg-white shadow-2xl">
+          <div className="w-full max-w-md rounded-2xl sm:rounded-3xl bg-white shadow-2xl overflow-hidden">
 
             {/* Header */}
-            <div className="border-b px-6 py-5">
-              <h2 className="text-xl font-bold text-gray-800">
+            <div className="border-b border-slate-100 p-4 sm:px-6 sm:py-5">
+              <h2 className="text-lg sm:text-xl font-bold text-[#1E293B]">
                 Remove Doctor
               </h2>
-              <p className="mt-1 text-sm text-gray-500">
+              <p className="mt-0.5 text-xs text-slate-500">
                 Choose how to remove this doctor account.
               </p>
             </div>
 
-            <div className="px-6 py-5">
+            <div className="p-4 sm:px-6 sm:py-5">
 
               {/* Doctor name */}
-              <div className="mb-5 rounded-xl bg-gray-50 px-4 py-3">
-                <p className="text-sm text-gray-500">Doctor</p>
-                <p className="mt-1 font-semibold text-gray-900">
+              <div className="mb-4 sm:mb-5 rounded-xl bg-slate-50 border border-slate-200/80 p-3 sm:px-4 sm:py-3">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-slate-400">Doctor</p>
+                <p className="mt-0.5 font-bold text-slate-900 text-sm sm:text-base">
                   {deleteConfirm.doctorName}
                 </p>
               </div>
@@ -1672,11 +1685,11 @@ export default function AdminDashboard() {
               {deleteConfirm.appointmentCount !== 0 ? (
                 /* ── HAS APPOINTMENTS: Deactivate only ─────── */
                 <>
-                  <div className="mb-5 rounded-xl border border-amber-200 bg-amber-50 px-4 py-3">
-                    <p className="text-sm font-semibold text-amber-800">
+                  <div className="mb-4 rounded-xl border border-amber-200 bg-amber-50 p-3 sm:px-4 sm:py-3">
+                    <p className="text-xs sm:text-sm font-bold text-amber-800">
                       ⚠ Permanent deletion is not available
                     </p>
-                    <p className="mt-1 text-sm text-amber-700">
+                    <p className="mt-1 text-xs text-amber-700 leading-relaxed">
                       This doctor has{" "}
                       <span className="font-bold">
                         {deleteConfirm.appointmentCount === -1
@@ -1689,11 +1702,11 @@ export default function AdminDashboard() {
                     </p>
                   </div>
 
-                  <div className="mb-5 rounded-xl border border-blue-100 bg-blue-50 px-4 py-3">
-                    <p className="text-sm font-semibold text-blue-800">
+                  <div className="mb-5 rounded-xl border border-teal-100 bg-teal-50/50 p-3 sm:px-4 sm:py-3">
+                    <p className="text-xs sm:text-sm font-bold text-[#0F766E]">
                       Deactivate instead
                     </p>
-                    <p className="mt-1 text-sm text-blue-700">
+                    <p className="mt-1 text-xs text-slate-600 leading-relaxed">
                       The doctor will be hidden from all public listings
                       immediately. All appointment records, availability,
                       and account data are preserved and can be restored
@@ -1701,12 +1714,12 @@ export default function AdminDashboard() {
                     </p>
                   </div>
 
-                  <div className="flex gap-3">
+                  <div className="flex flex-col-reverse sm:flex-row gap-2.5 sm:gap-3">
                     <button
                       type="button"
                       onClick={() => setDeleteConfirm(null)}
                       disabled={deletingDoctor}
-                      className="flex-1 rounded-xl border border-gray-300 px-4 py-3 text-sm font-medium text-gray-700 transition hover:bg-gray-50 disabled:opacity-50"
+                      className="w-full sm:flex-1 min-h-[44px] rounded-xl border border-slate-300 px-4 py-2.5 text-xs sm:text-sm font-bold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
                     >
                       Cancel
                     </button>
@@ -1714,7 +1727,7 @@ export default function AdminDashboard() {
                       type="button"
                       onClick={() => void deactivateDoctor()}
                       disabled={deletingDoctor}
-                      className="flex-1 rounded-xl bg-amber-500 px-4 py-3 text-sm font-semibold text-white transition hover:bg-amber-600 disabled:opacity-50"
+                      className="w-full sm:flex-1 min-h-[44px] rounded-xl bg-amber-500 hover:bg-amber-600 px-4 py-2.5 text-xs sm:text-sm font-bold text-white transition disabled:opacity-50"
                     >
                       {deletingDoctor ? "Deactivating…" : "Deactivate Doctor"}
                     </button>
@@ -1723,19 +1736,19 @@ export default function AdminDashboard() {
               ) : (
                 /* ── ZERO APPOINTMENTS: Both options ───────── */
                 <>
-                  <div className="mb-5 rounded-xl border border-green-100 bg-green-50 px-4 py-3">
-                    <p className="text-sm text-green-700">
+                  <div className="mb-4 rounded-xl border border-emerald-100 bg-emerald-50 p-3 sm:px-4 sm:py-3">
+                    <p className="text-xs sm:text-sm font-semibold text-emerald-800">
                       ✓ This doctor has no appointment history.
                       Both options are available.
                     </p>
                   </div>
 
                   {/* Option A: Deactivate */}
-                  <div className="mb-4 rounded-xl border border-gray-200 bg-gray-50 px-4 py-4">
-                    <p className="text-sm font-semibold text-gray-800">
+                  <div className="mb-3.5 rounded-xl border border-slate-200 bg-slate-50 p-3.5 sm:p-4">
+                    <p className="text-xs sm:text-sm font-bold text-slate-800">
                       Option A — Deactivate (Recommended)
                     </p>
-                    <p className="mt-1 text-sm text-gray-600">
+                    <p className="mt-1 text-xs text-slate-600 leading-relaxed">
                       Hides the doctor from public listings. Account and
                       all data are preserved. Reversible at any time.
                     </p>
@@ -1743,18 +1756,18 @@ export default function AdminDashboard() {
                       type="button"
                       onClick={() => void deactivateDoctor()}
                       disabled={deletingDoctor}
-                      className="mt-3 w-full rounded-lg bg-amber-500 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-amber-600 disabled:opacity-50"
+                      className="mt-2.5 w-full min-h-[40px] rounded-xl bg-amber-500 hover:bg-amber-600 px-4 py-2 text-xs font-bold text-white transition disabled:opacity-50"
                     >
                       {deletingDoctor ? "Deactivating…" : "Deactivate Doctor"}
                     </button>
                   </div>
 
                   {/* Option B: Permanent delete */}
-                  <div className="mb-5 rounded-xl border border-red-200 bg-red-50 px-4 py-4">
-                    <p className="text-sm font-semibold text-red-800">
+                  <div className="mb-4 rounded-xl border border-rose-200 bg-rose-50 p-3.5 sm:p-4">
+                    <p className="text-xs sm:text-sm font-bold text-rose-800">
                       Option B — Permanently Delete
                     </p>
-                    <p className="mt-1 text-sm text-red-700">
+                    <p className="mt-1 text-xs text-rose-700 leading-relaxed">
                       Removes the doctor account and all associated data
                       from the database. <strong>This cannot be undone.</strong>
                     </p>
@@ -1762,7 +1775,7 @@ export default function AdminDashboard() {
                       type="button"
                       onClick={() => void permanentlyDeleteDoctor()}
                       disabled={deletingDoctor}
-                      className="mt-3 w-full rounded-lg bg-red-600 px-4 py-2.5 text-sm font-semibold text-white transition hover:bg-red-700 disabled:opacity-50"
+                      className="mt-2.5 w-full min-h-[40px] rounded-xl bg-rose-600 hover:bg-rose-700 px-4 py-2 text-xs font-bold text-white transition disabled:opacity-50"
                     >
                       {deletingDoctor
                         ? "Deleting…"
@@ -1774,7 +1787,7 @@ export default function AdminDashboard() {
                     type="button"
                     onClick={() => setDeleteConfirm(null)}
                     disabled={deletingDoctor}
-                    className="w-full rounded-xl border border-gray-300 px-4 py-3 text-sm font-medium text-gray-700 transition hover:bg-gray-50 disabled:opacity-50"
+                    className="w-full min-h-[44px] rounded-xl border border-slate-300 px-4 py-2.5 text-xs sm:text-sm font-bold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
                   >
                     Cancel
                   </button>
@@ -1787,14 +1800,14 @@ export default function AdminDashboard() {
 
       {/* Add / Edit Doctor Modal */}
       {showDoctorModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="max-h-[90vh] w-full max-w-4xl overflow-y-auto rounded-2xl bg-white shadow-2xl">
-            <div className="sticky top-0 z-10 flex items-center justify-between border-b bg-white px-6 py-5">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 sm:p-4">
+          <div className="max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-2xl sm:rounded-3xl bg-white shadow-2xl">
+            <div className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-100 bg-white/95 backdrop-blur-md p-4 sm:px-6 sm:py-5">
               <div>
-                <h2 className="text-xl font-bold text-gray-800">
+                <h2 className="text-lg sm:text-xl font-bold text-[#1E293B]">
                   {editingDoctorId !== null ? "Edit Doctor" : "Add New Doctor"}
                 </h2>
-                <p className="mt-1 text-sm text-gray-500">
+                <p className="mt-0.5 text-xs text-slate-500">
                   {editingDoctorId !== null
                     ? "Doctor ki information update karein."
                     : "Doctor ki information enter karein."}
@@ -1805,23 +1818,23 @@ export default function AdminDashboard() {
                 type="button"
                 onClick={closeDoctorModal}
                 disabled={savingDoctor || uploadingImage}
-                className="text-2xl font-bold text-gray-500 hover:text-gray-800 disabled:opacity-50"
+                className="w-9 h-9 flex items-center justify-center rounded-xl bg-slate-100 text-slate-500 hover:bg-slate-200 text-lg font-bold disabled:opacity-50 cursor-pointer"
                 aria-label="Close form"
               >
                 ×
               </button>
             </div>
 
-            <form onSubmit={saveDoctor} className="p-6">
+            <form onSubmit={saveDoctor} className="p-4 sm:p-6">
               {formError && (
-                <div className="mb-6 rounded-xl border border-red-200 bg-red-100 px-4 py-3 text-red-700">
+                <div className="mb-5 rounded-xl border border-rose-200 bg-rose-50 px-4 py-3 text-xs sm:text-sm font-semibold text-rose-700 break-words">
                   {formError}
                 </div>
               )}
 
-              <div className="grid grid-cols-1 gap-5 md:grid-cols-2">
+              <div className="grid grid-cols-1 gap-4 sm:gap-5 md:grid-cols-2">
                 <div>
-                  <label className="mb-2 block text-sm font-medium text-gray-700">
+                  <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
                     Doctor Name *
                   </label>
                   <input
@@ -1831,27 +1844,28 @@ export default function AdminDashboard() {
                     onChange={handleDoctorInput}
                     required
                     placeholder="Dr. Ahmad Khan"
-                    className="w-full rounded-lg border border-gray-300 px-4 py-3 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    className="w-full min-h-[44px] rounded-xl border border-slate-300 px-4 py-2.5 text-base sm:text-sm text-[#1E293B] focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-teal-100"
                   />
                 </div>
 
                 <div>
-                  <label className="mb-2 block text-sm font-medium text-gray-700">
+                  <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
                     Phone *
                   </label>
                   <input
                     type="tel"
+                    inputMode="tel"
                     name="phone"
                     value={doctorForm.phone}
                     onChange={handleDoctorInput}
                     required
                     placeholder="03001234567"
-                    className="w-full rounded-lg border border-gray-300 px-4 py-3 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    className="w-full min-h-[44px] rounded-xl border border-slate-300 px-4 py-2.5 text-base sm:text-sm text-[#1E293B] focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-teal-100"
                   />
                 </div>
 
                 <div>
-                  <label className="mb-2 block text-sm font-medium text-gray-700">
+                  <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
                     Email
                   </label>
                   <input
@@ -1860,13 +1874,13 @@ export default function AdminDashboard() {
                     value={doctorForm.email}
                     onChange={handleDoctorInput}
                     placeholder="doctor@example.com"
-                    className="w-full rounded-lg border border-gray-300 px-4 py-3 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    className="w-full min-h-[44px] rounded-xl border border-slate-300 px-4 py-2.5 text-base sm:text-sm text-[#1E293B] focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-teal-100"
                   />
                 </div>
 
                 {editingDoctorId === null && (
                   <div>
-                    <label className="mb-2 block text-sm font-medium text-gray-700">
+                    <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
                       Password *
                     </label>
                     <input
@@ -1877,13 +1891,13 @@ export default function AdminDashboard() {
                       required
                       minLength={6}
                       placeholder="Minimum 6 characters"
-                      className="w-full rounded-lg border border-gray-300 px-4 py-3 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                      className="w-full min-h-[44px] rounded-xl border border-slate-300 px-4 py-2.5 text-base sm:text-sm text-[#1E293B] focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-teal-100"
                     />
                   </div>
                 )}
 
                 <div>
-                  <label className="mb-2 block text-sm font-medium text-gray-700">
+                  <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
                     Specialization *
                   </label>
                   <select
@@ -1891,7 +1905,7 @@ export default function AdminDashboard() {
                     value={doctorForm.specialization_id}
                     onChange={handleDoctorInput}
                     required
-                    className="w-full rounded-lg border border-gray-300 bg-white px-4 py-3 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    className="w-full min-h-[44px] rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-base sm:text-sm text-[#1E293B] focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-teal-100"
                   >
                     <option value="">Select Specialization</option>
                     {specializations.map((item) => (
@@ -1903,7 +1917,7 @@ export default function AdminDashboard() {
                 </div>
 
                 <div>
-                  <label className="mb-2 block text-sm font-medium text-gray-700">
+                  <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
                     Area *
                   </label>
                   <select
@@ -1911,7 +1925,7 @@ export default function AdminDashboard() {
                     value={doctorForm.area_id}
                     onChange={handleDoctorInput}
                     required
-                    className="w-full rounded-lg border border-gray-300 bg-white px-4 py-3 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    className="w-full min-h-[44px] rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-base sm:text-sm text-[#1E293B] focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-teal-100"
                   >
                     <option value="">Select Area</option>
                     {areas.map((item) => (
@@ -1923,7 +1937,7 @@ export default function AdminDashboard() {
                 </div>
 
                 <div>
-                  <label className="mb-2 block text-sm font-medium text-gray-700">
+                  <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
                     Qualification
                   </label>
                   <input
@@ -1932,12 +1946,12 @@ export default function AdminDashboard() {
                     value={doctorForm.qualification}
                     onChange={handleDoctorInput}
                     placeholder="MBBS, FCPS"
-                    className="w-full rounded-lg border border-gray-300 px-4 py-3 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    className="w-full min-h-[44px] rounded-xl border border-slate-300 px-4 py-2.5 text-base sm:text-sm text-[#1E293B] focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-teal-100"
                   />
                 </div>
 
                 <div>
-                  <label className="mb-2 block text-sm font-medium text-gray-700">
+                  <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
                     Experience (Years)
                   </label>
                   <input
@@ -1947,12 +1961,12 @@ export default function AdminDashboard() {
                     onChange={handleDoctorInput}
                     min="0"
                     placeholder="5"
-                    className="w-full rounded-lg border border-gray-300 px-4 py-3 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    className="w-full min-h-[44px] rounded-xl border border-slate-300 px-4 py-2.5 text-base sm:text-sm text-[#1E293B] focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-teal-100"
                   />
                 </div>
 
                 <div>
-                  <label className="mb-2 block text-sm font-medium text-gray-700">
+                  <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
                     Consultation Fee (Rs.)
                   </label>
                   <input
@@ -1962,12 +1976,12 @@ export default function AdminDashboard() {
                     onChange={handleDoctorInput}
                     min="0"
                     placeholder="1000"
-                    className="w-full rounded-lg border border-gray-300 px-4 py-3 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    className="w-full min-h-[44px] rounded-xl border border-slate-300 px-4 py-2.5 text-base sm:text-sm text-[#1E293B] focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-teal-100"
                   />
                 </div>
 
                 <div>
-                  <label className="mb-2 block text-sm font-medium text-gray-700">
+                  <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
                     Clinic Name
                   </label>
                   <input
@@ -1976,12 +1990,12 @@ export default function AdminDashboard() {
                     value={doctorForm.clinic_name}
                     onChange={handleDoctorInput}
                     placeholder="Ahmad Medical Clinic"
-                    className="w-full rounded-lg border border-gray-300 px-4 py-3 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    className="w-full min-h-[44px] rounded-xl border border-slate-300 px-4 py-2.5 text-base sm:text-sm text-[#1E293B] focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-teal-100"
                   />
                 </div>
 
                 <div className="md:col-span-2">
-                  <label className="mb-2 block text-sm font-medium text-gray-700">
+                  <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
                     Clinic Address
                   </label>
                   <input
@@ -1990,25 +2004,25 @@ export default function AdminDashboard() {
                     value={doctorForm.address}
                     onChange={handleDoctorInput}
                     placeholder="Complete clinic address"
-                    className="w-full rounded-lg border border-gray-300 px-4 py-3 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    className="w-full min-h-[44px] rounded-xl border border-slate-300 px-4 py-2.5 text-base sm:text-sm text-[#1E293B] focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-teal-100"
                   />
                 </div>
 
                 <div className="md:col-span-2">
-                  <label className="mb-2 block text-sm font-medium text-gray-700">
+                  <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
                     Doctor Profile Image
                   </label>
 
-                  <div className="rounded-xl border-2 border-dashed border-gray-300 bg-gray-50 p-5">
-                    <div className="flex flex-col items-center gap-5 md:flex-row">
+                  <div className="rounded-2xl border-2 border-dashed border-slate-200 bg-slate-50/70 p-4 sm:p-5">
+                    <div className="flex flex-col items-center gap-4 sm:gap-5 md:flex-row">
                       {imagePreview ? (
                         <img
                           src={imagePreview}
                           alt="Doctor preview"
-                          className="h-32 w-32 rounded-xl border-2 border-white object-cover shadow"
+                          className="h-28 w-28 rounded-2xl border-2 border-white object-cover shadow-sm shrink-0"
                         />
                       ) : (
-                        <div className="flex h-32 w-32 items-center justify-center rounded-xl bg-blue-100 text-4xl font-bold text-blue-600">
+                        <div className="flex h-28 w-28 items-center justify-center rounded-2xl bg-teal-50 border border-teal-200/60 text-3xl font-bold text-[#0F766E] shrink-0">
                           {doctorForm.name.charAt(0).toUpperCase() || "?"}
                         </div>
                       )}
@@ -2020,19 +2034,19 @@ export default function AdminDashboard() {
                           accept="image/jpeg,image/jpg,image/png,image/webp"
                           onChange={handleImageUpload}
                           disabled={uploadingImage || savingDoctor}
-                          className="block w-full text-sm text-gray-700 file:mr-4 file:rounded-lg file:border-0 file:bg-blue-600 file:px-4 file:py-3 file:font-medium file:text-white hover:file:bg-blue-700"
+                          className="block w-full text-xs sm:text-sm text-slate-700 file:mr-3 file:rounded-xl file:border-0 file:bg-[#0F766E] file:px-4 file:py-2.5 file:font-bold file:text-white hover:file:bg-[#115E59] cursor-pointer"
                         />
-                        <p className="mt-3 text-sm text-gray-500">
+                        <p className="mt-2 text-xs text-slate-500">
                           JPG, JPEG, PNG ya WEBP. Maximum 5 MB.
                         </p>
                         {uploadingImage && (
-                          <p className="mt-2 text-sm font-medium text-blue-600">
+                          <p className="mt-1.5 text-xs font-semibold text-[#0F766E]">
                             Image upload ho rahi hai...
                           </p>
                         )}
                         {doctorForm.profile_image && !uploadingImage && (
-                          <p className="mt-2 text-sm font-medium text-green-600">
-                            Profile image selected.
+                          <p className="mt-1.5 text-xs font-semibold text-emerald-700">
+                            ✓ Profile image selected.
                           </p>
                         )}
                       </div>
@@ -2041,7 +2055,7 @@ export default function AdminDashboard() {
                 </div>
 
                 <div className="md:col-span-2">
-                  <label className="mb-2 block text-sm font-medium text-gray-700">
+                  <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
                     Doctor Bio
                   </label>
                   <textarea
@@ -2050,24 +2064,24 @@ export default function AdminDashboard() {
                     onChange={handleDoctorInput}
                     rows={4}
                     placeholder="Doctor ke bare mein mukhtasar taaruf..."
-                    className="w-full resize-y rounded-lg border border-gray-300 px-4 py-3 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    className="w-full resize-y rounded-xl border border-slate-300 px-4 py-3 text-base sm:text-sm text-[#1E293B] focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-teal-100"
                   />
                 </div>
               </div>
 
               {editingDoctorId === null && (
-                <div className="mt-6 rounded-xl border border-yellow-200 bg-yellow-50 p-4 text-sm text-yellow-800">
+                <div className="mt-5 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-800">
                   <strong>Note:</strong> Naya doctor pehle Pending hoga.
                   Information check karne ke baad aap usay Verify kar sakte hain.
                 </div>
               )}
 
-              <div className="mt-6 flex flex-col justify-end gap-3 sm:flex-row">
+              <div className="mt-6 flex flex-col-reverse sm:flex-row justify-end gap-3">
                 <button
                   type="button"
                   onClick={closeDoctorModal}
                   disabled={savingDoctor || uploadingImage}
-                  className="rounded-lg border border-gray-300 px-5 py-3 font-medium text-gray-700 transition hover:bg-gray-50 disabled:opacity-50"
+                  className="w-full sm:w-auto min-h-[44px] rounded-xl border border-slate-300 px-5 py-2.5 text-xs sm:text-sm font-bold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50 cursor-pointer"
                 >
                   Cancel
                 </button>
@@ -2075,7 +2089,7 @@ export default function AdminDashboard() {
                 <button
                   type="submit"
                   disabled={savingDoctor || uploadingImage}
-                  className="rounded-lg bg-blue-600 px-5 py-3 font-medium text-white transition hover:bg-blue-700 disabled:cursor-not-allowed disabled:bg-blue-300"
+                  className="w-full sm:w-auto min-h-[44px] rounded-xl bg-[#0F766E] hover:bg-[#115E59] px-6 py-2.5 text-xs sm:text-sm font-bold text-white shadow-md shadow-teal-700/20 transition disabled:cursor-not-allowed disabled:bg-teal-300 cursor-pointer"
                 >
                   {uploadingImage
                     ? "Uploading Image..."

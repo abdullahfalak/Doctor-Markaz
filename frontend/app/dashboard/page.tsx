@@ -489,34 +489,34 @@ export default function DashboardPage() {
           Header
       ======================================= */}
       <header className="border-b border-slate-200/80 bg-white/95 backdrop-blur-md sticky top-0 z-40">
-        <div className="mx-auto flex max-w-7xl items-center justify-between px-4 sm:px-6 py-4">
+        <div className="mx-auto flex max-w-7xl items-center justify-between px-4 sm:px-6 py-3 sm:py-4">
           
-          <Link href="/" className="flex items-center gap-2.5 group">
-            <div className="h-9 w-9 rounded-xl bg-gradient-to-tr from-[#0F766E] to-[#14B8A6] flex items-center justify-center text-white shadow-xs">
-              <IconCrossMed className="w-5 h-5" />
+          <Link href="/" className="flex items-center gap-2 sm:gap-2.5 group min-w-0">
+            <div className="h-8 w-8 sm:h-9 sm:w-9 rounded-xl bg-gradient-to-tr from-[#0F766E] to-[#14B8A6] flex items-center justify-center text-white shadow-xs shrink-0">
+              <IconCrossMed className="w-4 h-4 sm:w-5 sm:h-5" />
             </div>
-            <div>
-              <span className="text-lg sm:text-xl font-extrabold text-[#1E293B] tracking-tight block leading-none">
+            <div className="min-w-0">
+              <span className="text-base sm:text-xl font-extrabold text-[#1E293B] tracking-tight block leading-none truncate">
                 Doctor <span className="text-[#0F766E]">Markaz</span>
               </span>
-              <span className="text-[10px] font-bold text-teal-700 uppercase tracking-widest block mt-0.5">
+              <span className="text-[9px] sm:text-[10px] font-bold text-teal-700 uppercase tracking-widest block mt-0.5">
                 Patient Portal
               </span>
             </div>
           </Link>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
             <Link
               href="/"
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-xs sm:text-sm font-semibold text-slate-700 hover:border-[#0F766E] hover:text-[#0F766E] transition shadow-2xs"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs sm:text-sm font-semibold text-slate-700 hover:border-[#0F766E] hover:text-[#0F766E] transition shadow-2xs"
             >
-              <IconSearch className="w-4 h-4 text-[#0F766E]" />
+              <IconSearch className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#0F766E]" />
               <span className="hidden sm:inline">Find Doctors</span>
             </Link>
 
             <button
               onClick={handleLogout}
-              className="rounded-xl border border-rose-200 bg-white px-3.5 py-2 text-xs sm:text-sm font-semibold text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+              className="rounded-xl border border-rose-200 bg-white px-3 py-2 text-xs sm:text-sm font-semibold text-rose-600 hover:bg-rose-50 transition cursor-pointer"
             >
               Sign Out
             </button>
@@ -528,29 +528,29 @@ export default function DashboardPage() {
       {/* ======================================
           Main Content Container
       ======================================= */}
-      <div className="mx-auto max-w-7xl px-4 sm:px-6 py-8 space-y-8">
+      <div className="mx-auto max-w-7xl px-4 sm:px-6 py-6 sm:py-8 space-y-6 sm:space-y-8">
 
         {/* Patient Welcome Banner */}
-        <div className="rounded-3xl bg-gradient-to-r from-[#0F766E] via-[#115E59] to-[#1E293B] p-6 sm:p-8 text-white shadow-md relative overflow-hidden">
+        <div className="rounded-2xl sm:rounded-3xl bg-gradient-to-r from-[#0F766E] via-[#115E59] to-[#1E293B] p-5 sm:p-8 text-white shadow-md relative overflow-hidden">
           <div className="absolute top-0 right-0 w-80 h-80 bg-white/5 rounded-full blur-2xl pointer-events-none -mr-20 -mt-20" />
 
-          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-6 relative z-10">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-5 sm:gap-6 relative z-10">
             <div>
-              <div className="inline-flex items-center gap-2 rounded-full bg-white/10 px-3 py-1 text-xs font-semibold text-teal-100 backdrop-blur-xs mb-3">
+              <div className="inline-flex items-center gap-1.5 sm:gap-2 rounded-full bg-white/10 px-2.5 sm:px-3 py-1 text-[11px] sm:text-xs font-semibold text-teal-100 backdrop-blur-xs mb-2 sm:mb-3">
                 <IconShieldCheck className="w-3.5 h-3.5 text-teal-300" />
                 <span>Verified Outpatient Appointments</span>
               </div>
-              <h1 className="text-2xl sm:text-3xl font-extrabold tracking-tight">
+              <h1 className="text-xl sm:text-3xl font-extrabold tracking-tight break-words">
                 Welcome back, {user?.name || "Patient"}
               </h1>
-              <p className="mt-1 text-sm text-teal-100/90 max-w-2xl leading-relaxed">
+              <p className="mt-1 text-xs sm:text-sm text-teal-100/90 max-w-2xl leading-relaxed">
                 Track your active clinic tokens, manage scheduled consultations, and view accredited healthcare records.
               </p>
             </div>
 
             <Link
               href="/"
-              className="inline-flex items-center gap-2 rounded-xl bg-white text-[#0F766E] hover:bg-teal-50 px-5 py-3 text-xs sm:text-sm font-bold shadow-md transition self-start sm:self-auto shrink-0 active:scale-95"
+              className="w-full sm:w-auto inline-flex items-center justify-center gap-2 rounded-xl bg-white text-[#0F766E] hover:bg-teal-50 px-5 py-3 text-xs sm:text-sm font-bold shadow-md transition self-start sm:self-auto shrink-0 active:scale-95 min-h-[44px]"
             >
               <IconSearch className="w-4 h-4" />
               <span>Book New Consultation</span>
@@ -561,76 +561,76 @@ export default function DashboardPage() {
         {/* ======================================
             KPI Appointment Summary Cards (4 Cards)
         ======================================= */}
-        <div className="grid grid-cols-2 lg:grid-cols-4 gap-4 sm:gap-5">
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-5">
           
           {/* Upcoming Visits */}
-          <div className="rounded-2xl bg-white border border-slate-200/80 p-5 shadow-2xs flex flex-col justify-between">
-            <div className="flex items-center justify-between mb-3">
-              <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Upcoming Visits</span>
-              <div className="h-9 w-9 rounded-xl bg-teal-50 text-[#0F766E] flex items-center justify-center">
-                <IconCalendar className="w-5 h-5" />
+          <div className="rounded-xl sm:rounded-2xl bg-white border border-slate-200/80 p-3.5 sm:p-5 shadow-2xs flex flex-col justify-between">
+            <div className="flex items-center justify-between mb-2 sm:mb-3">
+              <span className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-slate-500 truncate">Upcoming Visits</span>
+              <div className="h-8 w-8 sm:h-9 sm:w-9 rounded-xl bg-teal-50 text-[#0F766E] flex items-center justify-center shrink-0">
+                <IconCalendar className="w-4 h-4 sm:w-5 sm:h-5" />
               </div>
             </div>
             <div>
-              <p className="text-2xl sm:text-3xl font-black text-[#1E293B]">
+              <p className="text-xl sm:text-3xl font-black text-[#1E293B]">
                 {upcomingAppointments.length}
               </p>
-              <p className="text-xs text-slate-500 mt-1">
-                Scheduled consultations ahead
+              <p className="text-[11px] sm:text-xs text-slate-500 mt-0.5 truncate">
+                Scheduled ahead
               </p>
             </div>
           </div>
 
           {/* Pending Confirmations */}
-          <div className="rounded-2xl bg-white border border-slate-200/80 p-5 shadow-2xs flex flex-col justify-between">
-            <div className="flex items-center justify-between mb-3">
-              <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Pending Review</span>
-              <div className="h-9 w-9 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center">
-                <IconClock className="w-5 h-5" />
+          <div className="rounded-xl sm:rounded-2xl bg-white border border-slate-200/80 p-3.5 sm:p-5 shadow-2xs flex flex-col justify-between">
+            <div className="flex items-center justify-between mb-2 sm:mb-3">
+              <span className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-slate-500 truncate">Pending</span>
+              <div className="h-8 w-8 sm:h-9 sm:w-9 rounded-xl bg-amber-50 text-amber-600 flex items-center justify-center shrink-0">
+                <IconClock className="w-4 h-4 sm:w-5 sm:h-5" />
               </div>
             </div>
             <div>
-              <p className="text-2xl sm:text-3xl font-black text-amber-600">
+              <p className="text-xl sm:text-3xl font-black text-amber-600">
                 {pendingAppointments.length}
               </p>
-              <p className="text-xs text-slate-500 mt-1">
-                Awaiting doctor confirmation
+              <p className="text-[11px] sm:text-xs text-slate-500 mt-0.5 truncate">
+                Awaiting doctor
               </p>
             </div>
           </div>
 
           {/* Confirmed Appointments */}
-          <div className="rounded-2xl bg-white border border-slate-200/80 p-5 shadow-2xs flex flex-col justify-between">
-            <div className="flex items-center justify-between mb-3">
-              <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Confirmed</span>
-              <div className="h-9 w-9 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
-                <IconCheckCircle className="w-5 h-5" />
+          <div className="rounded-xl sm:rounded-2xl bg-white border border-slate-200/80 p-3.5 sm:p-5 shadow-2xs flex flex-col justify-between">
+            <div className="flex items-center justify-between mb-2 sm:mb-3">
+              <span className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-slate-500 truncate">Confirmed</span>
+              <div className="h-8 w-8 sm:h-9 sm:w-9 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center shrink-0">
+                <IconCheckCircle className="w-4 h-4 sm:w-5 sm:h-5" />
               </div>
             </div>
             <div>
-              <p className="text-2xl sm:text-3xl font-black text-emerald-700">
+              <p className="text-xl sm:text-3xl font-black text-emerald-700">
                 {confirmedAppointments.length}
               </p>
-              <p className="text-xs text-slate-500 mt-1">
-                Confirmed by medical clinic
+              <p className="text-[11px] sm:text-xs text-slate-500 mt-0.5 truncate">
+                Confirmed by clinic
               </p>
             </div>
           </div>
 
           {/* Completed History */}
-          <div className="rounded-2xl bg-white border border-slate-200/80 p-5 shadow-2xs flex flex-col justify-between">
-            <div className="flex items-center justify-between mb-3">
-              <span className="text-xs font-bold uppercase tracking-wider text-slate-500">Completed Visits</span>
-              <div className="h-9 w-9 rounded-xl bg-slate-100 text-slate-700 flex items-center justify-center">
-                <IconShieldCheck className="w-5 h-5" />
+          <div className="rounded-xl sm:rounded-2xl bg-white border border-slate-200/80 p-3.5 sm:p-5 shadow-2xs flex flex-col justify-between">
+            <div className="flex items-center justify-between mb-2 sm:mb-3">
+              <span className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-slate-500 truncate">Completed</span>
+              <div className="h-8 w-8 sm:h-9 sm:w-9 rounded-xl bg-slate-100 text-slate-700 flex items-center justify-center shrink-0">
+                <IconShieldCheck className="w-4 h-4 sm:w-5 sm:h-5" />
               </div>
             </div>
             <div>
-              <p className="text-2xl sm:text-3xl font-black text-[#1E293B]">
+              <p className="text-xl sm:text-3xl font-black text-[#1E293B]">
                 {completedAppointments.length}
               </p>
-              <p className="text-xs text-slate-500 mt-1">
-                Past healthcare consultations
+              <p className="text-[11px] sm:text-xs text-slate-500 mt-0.5 truncate">
+                Past consultations
               </p>
             </div>
           </div>
@@ -641,45 +641,45 @@ export default function DashboardPage() {
             Next Upcoming Appointment Spotlight
         ======================================= */}
         {nextUpcomingAppointment && (
-          <div className="rounded-3xl border border-teal-200/80 bg-gradient-to-r from-teal-50/70 via-white to-teal-50/40 p-6 sm:p-8 shadow-sm">
-            <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-6">
+          <div className="rounded-2xl sm:rounded-3xl border border-teal-200/80 bg-gradient-to-r from-teal-50/70 via-white to-teal-50/40 p-4 sm:p-8 shadow-sm">
+            <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-5 sm:gap-6">
               
-              <div className="flex items-start gap-4 sm:gap-5">
-                <div className="h-16 w-16 sm:h-20 sm:w-20 rounded-2xl bg-gradient-to-br from-teal-50 to-teal-100 border border-teal-200/80 text-[#0F766E] flex items-center justify-center font-black text-xl sm:text-2xl shrink-0 shadow-2xs">
+              <div className="flex items-start gap-3.5 sm:gap-5 min-w-0">
+                <div className="h-14 w-14 sm:h-20 sm:w-20 rounded-2xl bg-gradient-to-br from-teal-50 to-teal-100 border border-teal-200/80 text-[#0F766E] flex items-center justify-center font-black text-lg sm:text-2xl shrink-0 shadow-2xs">
                   {nextUpcomingAppointment.doctor_name?.replace(/^Dr\.?\s*/i, "").slice(0, 2).toUpperCase() || "DR"}
                 </div>
 
-                <div>
-                  <div className="flex flex-wrap items-center gap-2 mb-1">
-                    <span className="inline-flex items-center gap-1.5 px-3 py-1 rounded-full text-xs font-bold bg-[#0F766E] text-white">
-                      <span className="h-2 w-2 rounded-full bg-white animate-pulse" />
+                <div className="min-w-0">
+                  <div className="flex flex-wrap items-center gap-1.5 sm:gap-2 mb-1">
+                    <span className="inline-flex items-center gap-1 sm:gap-1.5 px-2.5 sm:px-3 py-0.5 sm:py-1 rounded-full text-[11px] sm:text-xs font-bold bg-[#0F766E] text-white">
+                      <span className="h-1.5 w-1.5 sm:h-2 sm:w-2 rounded-full bg-white animate-pulse" />
                       Next Consultation
                     </span>
                     {Boolean(nextUpcomingAppointment.is_today || nextUpcomingAppointment.appointment_date.split("T")[0] === todayDateStr) && (
-                      <span className="inline-flex items-center px-2.5 py-0.5 rounded-full text-xs font-bold bg-amber-100 text-amber-800 border border-amber-200">
+                      <span className="inline-flex items-center px-2 sm:px-2.5 py-0.5 rounded-full text-[11px] sm:text-xs font-bold bg-amber-100 text-amber-800 border border-amber-200">
                         Today
                       </span>
                     )}
                   </div>
 
-                  <h3 className="text-xl sm:text-2xl font-extrabold text-[#1E293B]">
+                  <h3 className="text-lg sm:text-2xl font-extrabold text-[#1E293B] break-words">
                     {nextUpcomingAppointment.doctor_name}
                   </h3>
-                  <p className="text-xs sm:text-sm font-semibold text-[#0F766E]">
+                  <p className="text-xs sm:text-sm font-semibold text-[#0F766E] truncate">
                     {nextUpcomingAppointment.specialization} • {nextUpcomingAppointment.clinic_name}
                   </p>
 
-                  <div className="flex flex-wrap items-center gap-y-1 gap-x-4 text-xs text-slate-600 mt-2 font-medium">
+                  <div className="flex flex-wrap items-center gap-y-1 gap-x-3 sm:gap-x-4 text-xs text-slate-600 mt-2 font-medium">
                     <span className="flex items-center gap-1.5 font-bold text-slate-800">
-                      <IconCalendar className="w-4 h-4 text-[#0F766E]" />
+                      <IconCalendar className="w-3.5 h-3.5 text-[#0F766E]" />
                       {formatDate(nextUpcomingAppointment.appointment_date)}
                     </span>
                     <span className="flex items-center gap-1.5 font-bold text-slate-800">
-                      <IconClock className="w-4 h-4 text-[#0F766E]" />
+                      <IconClock className="w-3.5 h-3.5 text-[#0F766E]" />
                       {formatTime(nextUpcomingAppointment.appointment_time)}
                     </span>
                     <span className="flex items-center gap-1.5">
-                      <IconLocation className="w-4 h-4 text-slate-400" />
+                      <IconLocation className="w-3.5 h-3.5 text-slate-400" />
                       {nextUpcomingAppointment.area}
                     </span>
                   </div>
@@ -687,24 +687,24 @@ export default function DashboardPage() {
               </div>
 
               {/* Spotlight Actions & Token Preview */}
-              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-3 shrink-0 pt-2 lg:pt-0">
+              <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 sm:gap-3 shrink-0 pt-2 lg:pt-0">
                 {nextUpcomingAppointment.token_number && (
-                  <div className="px-4 py-2.5 rounded-xl bg-white border border-teal-200 text-center sm:text-left shadow-2xs">
+                  <div className="px-4 py-2 sm:py-2.5 rounded-xl bg-white border border-teal-200 text-center sm:text-left shadow-2xs">
                     <span className="text-[10px] font-bold text-slate-400 uppercase tracking-wider block">Token Number</span>
-                    <span className="text-xl font-black text-[#0F766E]">#{nextUpcomingAppointment.token_number}</span>
+                    <span className="text-lg sm:text-xl font-black text-[#0F766E]">#{nextUpcomingAppointment.token_number}</span>
                   </div>
                 )}
 
                 <Link
                   href={`/doctor/${nextUpcomingAppointment.doctor_id}`}
-                  className="inline-flex items-center justify-center rounded-xl border border-slate-300 bg-white px-4 py-3 text-xs sm:text-sm font-bold text-slate-700 hover:border-[#0F766E] hover:text-[#0F766E] transition shadow-2xs"
+                  className="inline-flex items-center justify-center rounded-xl border border-slate-300 bg-white px-4 py-2.5 sm:py-3 text-xs sm:text-sm font-bold text-slate-700 hover:border-[#0F766E] hover:text-[#0F766E] transition shadow-2xs min-h-[44px]"
                 >
                   Doctor Profile
                 </Link>
 
                 <Link
                   href={`/doctor/${nextUpcomingAppointment.doctor_id}/book`}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] px-5 py-3 text-xs sm:text-sm font-bold text-white shadow-sm transition active:scale-95"
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] px-5 py-2.5 sm:py-3 text-xs sm:text-sm font-bold text-white shadow-sm transition active:scale-95 min-h-[44px]"
                 >
                   <IconCalendar className="w-4 h-4" />
                   <span>View Details</span>
@@ -718,8 +718,8 @@ export default function DashboardPage() {
         {/* ======================================
             Tab Navigation Filter
         ======================================= */}
-        <div className="border-b border-slate-200">
-          <nav className="flex space-x-2 sm:space-x-4 overflow-x-auto pb-px">
+        <div className="border-b border-slate-200 -mx-4 px-4 sm:mx-0 sm:px-0">
+          <nav className="flex space-x-2 sm:space-x-4 overflow-x-auto pb-px no-scrollbar">
             
             <button
               type="button"
@@ -1315,7 +1315,7 @@ function ReviewSection({
           <label className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
             Select Rating <span className="text-rose-500">*</span>
           </label>
-          <div className="flex items-center gap-1.5">
+          <div className="flex flex-wrap items-center gap-1 sm:gap-1.5">
             {[1, 2, 3, 4, 5].map((star) => {
               const active = (hoverRating || rating) >= star;
               return (
@@ -1325,7 +1325,7 @@ function ReviewSection({
                   onClick={() => setRating(star)}
                   onMouseEnter={() => setHoverRating(star)}
                   onMouseLeave={() => setHoverRating(0)}
-                  className="p-1 text-2xl transition-transform hover:scale-110 focus:outline-none"
+                  className="w-10 h-10 flex items-center justify-center text-2xl transition-transform hover:scale-110 active:scale-95 focus:outline-none cursor-pointer"
                   aria-label={`Rate ${star} star`}
                 >
                   <span className={active ? "text-amber-400" : "text-slate-200"}>
@@ -1334,7 +1334,7 @@ function ReviewSection({
                 </button>
               );
             })}
-            <span className="ml-2 text-xs font-bold text-slate-700">
+            <span className="ml-1 sm:ml-2 text-xs font-bold text-slate-700">
               {ratingLabels[hoverRating || rating] || (
                 <span className="text-slate-400 font-normal">Choose star rating</span>
               )}
@@ -1355,15 +1355,15 @@ function ReviewSection({
             maxLength={1000}
             rows={3}
             placeholder="Describe your consultation experience, waiting time, or doctor's care..."
-            className="w-full rounded-xl border border-slate-200 bg-white p-3 text-xs text-slate-800 placeholder-slate-400 outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-teal-100 resize-none"
+            className="w-full rounded-xl border border-slate-200 bg-white p-3 text-base sm:text-xs text-slate-800 placeholder-slate-400 outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-teal-100 resize-none"
           />
         </div>
 
-        <div className="flex items-center gap-2.5 pt-1">
+        <div className="flex flex-col sm:flex-row items-stretch sm:items-center gap-2.5 pt-1">
           <button
             type="submit"
             disabled={submitting || rating === 0}
-            className="rounded-xl bg-[#0F766E] hover:bg-[#115E59] px-5 py-2 text-xs font-bold text-white shadow-2xs transition disabled:opacity-50 cursor-pointer"
+            className="w-full sm:w-auto min-h-[44px] rounded-xl bg-[#0F766E] hover:bg-[#115E59] px-5 py-2.5 text-xs font-bold text-white shadow-2xs transition disabled:opacity-50 cursor-pointer flex items-center justify-center"
           >
             {submitting ? "Submitting..." : "Submit Review"}
           </button>
@@ -1375,7 +1375,7 @@ function ReviewSection({
               setSuccess("");
             }}
             disabled={submitting}
-            className="rounded-xl border border-slate-200 bg-white px-4 py-2 text-xs font-semibold text-slate-600 hover:bg-slate-100"
+            className="w-full sm:w-auto min-h-[44px] rounded-xl border border-slate-200 bg-white px-4 py-2.5 text-xs font-semibold text-slate-600 hover:bg-slate-100 flex items-center justify-center"
           >
             Cancel
           </button>
