@@ -14,6 +14,9 @@ import {
   getTodayString,
 } from "@/lib/api";
 import { EmergencySosModal, IconSiren } from "@/components/EmergencySosModal";
+import { NotificationBell } from "@/components/NotificationBell";
+import { RescheduleModal } from "@/components/RescheduleModal";
+import { useNotifications } from "@/lib/useNotifications";
 
 type User = {
   id: number;
@@ -165,6 +168,20 @@ export default function DashboardPage() {
 
   // Shared Emergency SOS confirmation modal state
   const [isSosModalOpen, setIsSosModalOpen] = useState(false);
+
+  // Reschedule modal state
+  const [rescheduleTarget, setRescheduleTarget] = useState<Appointment | null>(null);
+
+  // Role-scoped Patient Notifications
+  const {
+    notifications,
+    unreadCount,
+    loading: notificationsLoading,
+    error: notificationsError,
+    fetchNotifications,
+    markAsRead,
+    markAllAsRead,
+  } = useNotifications(Boolean(user));
 
   useEffect(() => {
     const storedUser = localStorage.getItem("doctorMarkazUser");
@@ -493,26 +510,36 @@ export default function DashboardPage() {
           Header
       ======================================= */}
       <header className="border-b border-slate-200/80 bg-white/95 backdrop-blur-md sticky top-0 z-40">
-        <div className="mx-auto flex max-w-7xl items-center justify-between px-4 sm:px-6 py-3 sm:py-4">
+        <div className="mx-auto flex max-w-7xl items-center justify-between gap-2 px-3 sm:px-6 py-3 sm:py-4">
           
           <Link href="/" className="flex items-center gap-2 sm:gap-2.5 group min-w-0">
             <div className="h-8 w-8 sm:h-9 sm:w-9 rounded-xl bg-gradient-to-tr from-[#0F766E] to-[#14B8A6] flex items-center justify-center text-white shadow-xs shrink-0">
               <IconCrossMed className="w-4 h-4 sm:w-5 sm:h-5" />
             </div>
             <div className="min-w-0">
-              <span className="text-base sm:text-xl font-extrabold text-[#1E293B] tracking-tight block leading-none truncate">
+              <span className="text-sm sm:text-xl font-extrabold text-[#1E293B] tracking-tight block leading-none truncate">
                 Doctor <span className="text-[#0F766E]">Markaz</span>
               </span>
-              <span className="text-[9px] sm:text-[10px] font-bold text-teal-700 uppercase tracking-widest block mt-0.5">
+              <span className="text-[9px] sm:text-[10px] font-bold text-teal-700 uppercase tracking-widest block mt-0.5 truncate">
                 Patient Portal
               </span>
             </div>
           </Link>
 
-          <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+          <div className="flex items-center gap-1.5 sm:gap-3 shrink-0">
+            <NotificationBell
+              notifications={notifications}
+              unreadCount={unreadCount}
+              loading={notificationsLoading}
+              error={notificationsError}
+              onRefresh={fetchNotifications}
+              onMarkRead={markAsRead}
+              onMarkAllRead={markAllAsRead}
+            />
+
             <Link
               href="/"
-              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-3 py-2 text-xs sm:text-sm font-semibold text-slate-700 hover:border-[#0F766E] hover:text-[#0F766E] transition shadow-2xs"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-slate-200 bg-white px-2.5 sm:px-3 py-2 text-xs sm:text-sm font-semibold text-slate-700 hover:border-[#0F766E] hover:text-[#0F766E] transition shadow-2xs min-h-[40px]"
             >
               <IconSearch className="w-3.5 h-3.5 sm:w-4 sm:h-4 text-[#0F766E]" />
               <span className="hidden sm:inline">Find Doctors</span>
@@ -520,7 +547,7 @@ export default function DashboardPage() {
 
             <button
               onClick={handleLogout}
-              className="rounded-xl border border-rose-200 bg-white px-3 py-2 text-xs sm:text-sm font-semibold text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+              className="rounded-xl border border-rose-200 bg-white px-2.5 sm:px-3 py-2 text-xs sm:text-sm font-semibold text-rose-600 hover:bg-rose-50 transition cursor-pointer min-h-[40px]"
             >
               Sign Out
             </button>
@@ -878,6 +905,7 @@ export default function DashboardPage() {
                 onReviewSubmit={handleReviewSubmit}
                 checkingInId={checkingInId}
                 onCheckIn={handleCheckIn}
+                onReschedule={(appt) => setRescheduleTarget(appt)}
               />
             ))}
           </div>
@@ -936,6 +964,21 @@ export default function DashboardPage() {
         onClose={() => setIsSosModalOpen(false)}
       />
 
+      {/* Shared Appointment Reschedule Modal */}
+      <RescheduleModal
+        isOpen={Boolean(rescheduleTarget)}
+        onClose={() => setRescheduleTarget(null)}
+        appointment={rescheduleTarget}
+        role="patient"
+        onRescheduled={async () => {
+          const token = localStorage.getItem("doctorMarkazToken");
+          if (token) {
+            await fetchAppointments(token);
+            await fetchNotifications();
+          }
+        }}
+      />
+
     </main>
   );
 }
@@ -952,6 +995,7 @@ function AppointmentCard({
   onReviewSubmit,
   checkingInId,
   onCheckIn,
+  onReschedule,
 }: {
   appointment: Appointment;
   cancellingId: number | null;
@@ -964,9 +1008,14 @@ function AppointmentCard({
   ) => Promise<{ success: boolean; message?: string }>;
   checkingInId: number | null;
   onCheckIn: (id: number) => void;
+  onReschedule: (appt: Appointment) => void;
 }) {
   const canCancel =
     appointment.status === "pending" || appointment.status === "confirmed";
+  const canReschedule =
+    canCancel &&
+    appointment.queue_status !== "in_consultation" &&
+    appointment.queue_status !== "completed";
   const isToday = Boolean(
     appointment.is_today ||
       appointment.appointment_date.split("T")[0] === getTodayString()
@@ -1198,6 +1247,17 @@ function AppointmentCard({
         >
           View Doctor Profile
         </Link>
+
+        {/* Reschedule Button */}
+        {canReschedule && (
+          <button
+            type="button"
+            onClick={() => onReschedule(appointment)}
+            className="inline-flex items-center justify-center rounded-xl border border-teal-200 bg-teal-50/70 hover:bg-teal-100 px-4 py-2 text-xs sm:text-sm font-bold text-[#0F766E] transition cursor-pointer"
+          >
+            Reschedule
+          </button>
+        )}
 
         {/* Cancel Button */}
         {canCancel && (

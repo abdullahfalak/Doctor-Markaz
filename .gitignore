@@ -23,6 +23,7 @@ coverage/
 *.backup
 *.bak
 *.sql
+!backend/migrations/*.sql
 
 # Logs
 *.log

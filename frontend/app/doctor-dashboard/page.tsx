@@ -4,9 +4,13 @@ import { useEffect, useState, useCallback, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { API_URL, formatDate, formatTime, getStatusClass, getImageUrl, getQueueStatusBadge } from "@/lib/api";
+import { NotificationBell } from "@/components/NotificationBell";
+import { RescheduleModal } from "@/components/RescheduleModal";
+import { useNotifications } from "@/lib/useNotifications";
 
 type Appointment = {
   id: number;
+  doctor_id?: number;
   appointment_date: string;
   appointment_time: string;
   status: string;
@@ -194,6 +198,21 @@ export default function DoctorDashboard() {
   // Appointments filter: "all" | "pending" | "upcoming" | "completed" | "cancelled"
   const [apptFilter, setApptFilter] = useState<"all" | "pending" | "upcoming" | "completed" | "cancelled">("all");
 
+  // Auth readiness & Reschedule modal state
+  const [isDoctorAuthed, setIsDoctorAuthed] = useState(false);
+  const [rescheduleTarget, setRescheduleTarget] = useState<Appointment | null>(null);
+
+  // Role-scoped Doctor Notifications
+  const {
+    notifications,
+    unreadCount,
+    loading: notificationsLoading,
+    error: notificationsError,
+    fetchNotifications,
+    markAsRead,
+    markAllAsRead,
+  } = useNotifications(isDoctorAuthed);
+
   // ==========================================
   // Authentication
   // ==========================================
@@ -219,6 +238,7 @@ export default function DoctorDashboard() {
         setDoctorName(user.name);
       }
 
+      setIsDoctorAuthed(true);
       fetchAppointments(token);
       fetchAvailability(token);
       fetchTodayQueue(token);
@@ -860,6 +880,16 @@ export default function DoctorDashboard() {
 
           {/* Right Header Navigation */}
           <div className="flex items-center gap-2 sm:gap-3 shrink-0">
+            <NotificationBell
+              notifications={notifications}
+              unreadCount={unreadCount}
+              loading={notificationsLoading}
+              error={notificationsError}
+              onRefresh={fetchNotifications}
+              onMarkRead={markAsRead}
+              onMarkAllRead={markAllAsRead}
+            />
+
             <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-full bg-teal-50 border border-teal-200/60 text-xs font-semibold text-[#0F766E]">
               <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
               <span>Dr. {doctorName}</span>
@@ -867,7 +897,7 @@ export default function DoctorDashboard() {
 
             <button
               onClick={logout}
-              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-white px-3 py-2 text-xs font-bold text-rose-600 hover:bg-rose-50 transition cursor-pointer"
+              className="inline-flex items-center gap-1.5 rounded-xl border border-rose-200 bg-white px-3 py-2 text-xs font-bold text-rose-600 hover:bg-rose-50 transition cursor-pointer min-h-[40px]"
             >
               <span>Sign Out</span>
             </button>
@@ -1528,6 +1558,20 @@ export default function DoctorDashboard() {
                           </>
                         )}
 
+                        {/* Reschedule Button for Active Non-Completed Appointments */}
+                        {(appointment.status === "pending" || appointment.status === "confirmed") &&
+                          appointment.queue_status !== "in_consultation" &&
+                          appointment.queue_status !== "completed" && (
+                            <button
+                              type="button"
+                              onClick={() => setRescheduleTarget(appointment)}
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-teal-200 bg-teal-50/70 hover:bg-teal-100 text-[#0F766E] px-3.5 py-2 text-xs font-bold transition cursor-pointer"
+                            >
+                              <IconCalendar className="w-3.5 h-3.5" />
+                              <span>Reschedule</span>
+                            </button>
+                          )}
+
                         {/* Confirmed Actions */}
                         {appointment.status === "confirmed" && (
                           isFuture ? (
@@ -1712,6 +1756,22 @@ export default function DoctorDashboard() {
         )}
 
       </div>
+
+      {/* Shared Appointment Reschedule Modal */}
+      <RescheduleModal
+        isOpen={Boolean(rescheduleTarget)}
+        onClose={() => setRescheduleTarget(null)}
+        appointment={rescheduleTarget}
+        role="doctor"
+        onRescheduled={async () => {
+          const token = localStorage.getItem("doctorMarkazToken");
+          if (token) {
+            await fetchAppointments(token);
+            await fetchTodayQueue(token);
+            await fetchNotifications();
+          }
+        }}
+      />
 
     </main>
   );

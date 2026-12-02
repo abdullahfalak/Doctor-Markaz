@@ -10,9 +10,17 @@ const path = require("path");
 const fs = require("fs");
 const rateLimit = require("express-rate-limit");
 const cloudinary = require("cloudinary").v2;
+const crypto = require("crypto");
 
 const createGuestRoutes = require("./guestRoutes");
 const createDoctorPaymentRoutes = require("./doctorPaymentRoutes");
+const {
+  notifyDoctorOnBooking,
+  notifyDoctorOnPatientCancel,
+  notifyPatientOnStatusChange,
+  notifyOnReschedule,
+  generateDueAppointmentReminders,
+} = require("./notificationService");
 
 /* =========================
    ENVIRONMENT CONFIGURATION
@@ -1039,6 +1047,144 @@ app.post("/api/auth/login", async (req, res) => {
    Validate doctor schedule and prevent duplicate booking
 ========================= */
 
+/**
+ * Validate slot date/time, acquire per-(doctor, date) advisory lock,
+ * verify weekly availability, guard against double booking, and assign token number.
+ */
+async function validateAndReserveSlot(client, {
+  doctorId,
+  appointmentDate,
+  appointmentTime,
+  excludeAppointmentId = null,
+  requireFutureTimePkt = false,
+}) {
+  // Validate date and time formats.
+  if (
+    !/^\d{4}-\d{2}-\d{2}$/.test(appointmentDate) ||
+    !/^([01]\d|2[0-3]):[0-5]\d(:[0-5]\d)?$/.test(appointmentTime)
+  ) {
+    return { ok: false, status: 400, message: "Invalid appointment date or time format." };
+  }
+
+  // Reject impossible calendar dates.
+  const [dateYear, dateMonth, dateDay] = appointmentDate.split("-").map(Number);
+  const checkDate = new Date(Date.UTC(dateYear, dateMonth - 1, dateDay));
+  if (
+    checkDate.getUTCFullYear() !== dateYear ||
+    checkDate.getUTCMonth() !== dateMonth - 1 ||
+    checkDate.getUTCDate() !== dateDay
+  ) {
+    return { ok: false, status: 400, message: "Invalid appointment date." };
+  }
+
+  // Reject past dates (and optionally past PKT time-of-day for rescheduling).
+  if (requireFutureTimePkt) {
+    const timeCheck = await client.query(
+      `SELECT (($1::date + $2::time) AT TIME ZONE 'Asia/Karachi') > NOW() AS is_future_slot`,
+      [appointmentDate, appointmentTime]
+    );
+    if (!timeCheck.rows[0]?.is_future_slot) {
+      return {
+        ok: false,
+        status: 400,
+        message: "Please select a future date and time in Pakistan Standard Time.",
+      };
+    }
+  } else {
+    const dateResult = await client.query(
+      `SELECT $1::date >= CURRENT_DATE AS is_future_or_today`,
+      [appointmentDate]
+    );
+    if (!dateResult.rows[0].is_future_or_today) {
+      return { ok: false, status: 400, message: "Please select today or a future date." };
+    }
+  }
+
+  // Serialize bookings/reschedules for the same doctor and date to eliminate slot/token race conditions.
+  await client.query(
+    `SELECT pg_advisory_xact_lock($1::integer, hashtext($2::text))`,
+    [doctorId, appointmentDate]
+  );
+
+  // PostgreSQL DOW: Sunday = 0, Monday = 1, ..., Saturday = 6.
+  const availabilityResult = await client.query(
+    `SELECT id, start_time, end_time
+     FROM doctor_availability
+     WHERE doctor_id = $1
+       AND day_of_week = EXTRACT(DOW FROM $2::date)::integer
+       AND is_available = TRUE
+       AND start_time <= $3::time
+       AND end_time > $3::time
+     LIMIT 1`,
+    [doctorId, appointmentDate, appointmentTime]
+  );
+
+  if (availabilityResult.rows.length === 0) {
+    return {
+      ok: false,
+      status: 400,
+      message: "Doctor is not available on this day or at this time. Please select another slot.",
+    };
+  }
+
+  // Check whether this slot is already booked by another active appointment.
+  const bookedResult = await client.query(
+    `SELECT id
+     FROM appointments
+     WHERE doctor_id = $1
+       AND appointment_date = $2::date
+       AND appointment_time = $3::time
+       AND status IN ('pending', 'confirmed')
+       AND ($4::integer IS NULL OR id <> $4::integer)
+     LIMIT 1`,
+    [doctorId, appointmentDate, appointmentTime, excludeAppointmentId]
+  );
+
+  if (bookedResult.rows.length > 0) {
+    return {
+      ok: false,
+      status: 409,
+      message: "This time slot is already booked. Please select another time.",
+    };
+  }
+
+  // Calculate base token number based on doctor schedule slot order.
+  const startTimeStr = availabilityResult.rows[0].start_time;
+  const [startH, startM] = startTimeStr.split(":").map(Number);
+  const [appH, appM] = appointmentTime.split(":").map(Number);
+  const slotIndex = Math.max(1, Math.floor(((appH * 60 + appM) - (startH * 60 + startM)) / 30) + 1);
+
+  const existingTokensRes = await client.query(
+    `SELECT token_number FROM appointments
+     WHERE doctor_id = $1
+       AND appointment_date = $2::date
+       AND ($5::integer IS NULL OR id <> $5::integer)
+       AND (token_number = $3 OR token_number LIKE $4)`,
+    [doctorId, appointmentDate, String(slotIndex), `${slotIndex}-%`, excludeAppointmentId]
+  );
+
+  const existingTokens = new Set(existingTokensRes.rows.map((r) => r.token_number));
+  let assignedToken = String(slotIndex);
+
+  if (existingTokens.has(assignedToken)) {
+    let suffixIndex = 0;
+    let candidateToken = "";
+    do {
+      let letters = "";
+      let n = suffixIndex;
+      while (n >= 0) {
+        letters = String.fromCharCode(65 + (n % 26)) + letters;
+        n = Math.floor(n / 26) - 1;
+      }
+      candidateToken = `${slotIndex}-${letters}`;
+      suffixIndex++;
+    } while (existingTokens.has(candidateToken));
+    assignedToken = candidateToken;
+  }
+
+  return { ok: true, assignedToken };
+}
+
 app.post(
   "/api/appointments",
   authenticateToken,
@@ -1128,137 +1274,21 @@ app.post(
         });
       }
 
-      // Reject impossible calendar dates.
-      const [dateYear, dateMonth, dateDay] = appointment_date
-        .split("-")
-        .map(Number);
+      const slotReservation = await validateAndReserveSlot(client, {
+        doctorId,
+        appointmentDate: appointment_date,
+        appointmentTime: appointment_time,
+      });
 
-      const checkDate = new Date(
-        Date.UTC(dateYear, dateMonth - 1, dateDay)
-      );
-
-      if (
-        checkDate.getUTCFullYear() !== dateYear ||
-        checkDate.getUTCMonth() !== dateMonth - 1 ||
-        checkDate.getUTCDate() !== dateDay
-      ) {
+      if (!slotReservation.ok) {
         await client.query("ROLLBACK");
-
-        return res.status(400).json({
+        return res.status(slotReservation.status).json({
           success: false,
-          message: "Invalid appointment date.",
+          message: slotReservation.message,
         });
       }
 
-      // Reject past dates.
-      const dateResult = await client.query(
-        `SELECT $1::date >= CURRENT_DATE AS is_future_or_today`,
-        [appointment_date]
-      );
-
-      if (!dateResult.rows[0].is_future_or_today) {
-        await client.query("ROLLBACK");
-
-        return res.status(400).json({
-          success: false,
-          message: "Please select today or a future date.",
-        });
-      }
-
-      // Serialize bookings for the same doctor and date to eliminate token/slot race conditions.
-      await client.query(
-        `SELECT pg_advisory_xact_lock(
-           $1::integer,
-           hashtext($2::text)
-         )`,
-        [doctorId, appointment_date]
-      );
-
-      // PostgreSQL DOW: Sunday = 0, Monday = 1, ..., Saturday = 6.
-      const availabilityResult = await client.query(
-        `SELECT id, start_time, end_time
-         FROM doctor_availability
-         WHERE doctor_id = $1
-           AND day_of_week =
-               EXTRACT(DOW FROM $2::date)::integer
-           AND is_available = TRUE
-           AND start_time <= $3::time
-           AND end_time > $3::time
-         LIMIT 1`,
-        [doctorId, appointment_date, appointment_time]
-      );
-
-      if (availabilityResult.rows.length === 0) {
-        await client.query("ROLLBACK");
-
-        return res.status(400).json({
-          success: false,
-          message:
-            "Doctor is not available on this day or at this time. Please select another slot.",
-        });
-      }
-
-      // Check whether this slot is already booked.
-      const bookedResult = await client.query(
-        `SELECT id
-         FROM appointments
-         WHERE doctor_id = $1
-           AND appointment_date = $2::date
-           AND appointment_time = $3::time
-           AND status IN ('pending', 'confirmed')
-         LIMIT 1`,
-        [doctorId, appointment_date, appointment_time]
-      );
-
-      if (bookedResult.rows.length > 0) {
-        await client.query("ROLLBACK");
-
-        return res.status(409).json({
-          success: false,
-          message:
-            "This time slot is already booked. Please select another time.",
-        });
-      }
-
-      // Calculate base token number based on doctor schedule slot order:
-      // Earlier appointment times receive lower base tokens (1, 2, 3, etc.).
-      const startTimeStr = availabilityResult.rows[0].start_time;
-      const [startH, startM] = startTimeStr.split(":").map(Number);
-      const [appH, appM] = appointment_time.split(":").map(Number);
-      const startMinutes = startH * 60 + startM;
-      const appMinutes = appH * 60 + appM;
-      const slotIndex = Math.max(1, Math.floor((appMinutes - startMinutes) / 30) + 1);
-
-      // Check all tokens previously assigned for this slot index on this date (including cancelled appointments).
-      // Option A: Base token is slotIndex (e.g. '1'). If previously cancelled, rebookings get '1-A', '1-B', etc.
-      const existingTokensRes = await client.query(
-        `SELECT token_number FROM appointments
-         WHERE doctor_id = $1
-           AND appointment_date = $2::date
-           AND (token_number = $3 OR token_number LIKE $4)`,
-        [doctorId, appointment_date, String(slotIndex), `${slotIndex}-%`]
-      );
-
-      const existingTokens = new Set(existingTokensRes.rows.map((r) => r.token_number));
-      let assignedToken = String(slotIndex);
-
-      if (existingTokens.has(assignedToken)) {
-        // Slot was previously cancelled and rebooked.
-        // Assign next available alphanumeric suffix: 1-A, 1-B, 1-C...
-        let suffixIndex = 0;
-        let candidateToken = "";
-        do {
-          let letters = "";
-          let n = suffixIndex;
-          while (n >= 0) {
-            letters = String.fromCharCode(65 + (n % 26)) + letters;
-            n = Math.floor(n / 26) - 1;
-          }
-          candidateToken = `${slotIndex}-${letters}`;
-          suffixIndex++;
-        } while (existingTokens.has(candidateToken));
-        assignedToken = candidateToken;
-      }
+      const assignedToken = slotReservation.assignedToken;
 
       // Create appointment with token and queue status 'booked'.
       const result = await client.query(
@@ -1289,6 +1319,12 @@ app.post(
       );
 
       await client.query("COMMIT");
+
+      try {
+        await notifyDoctorOnBooking(pool, result.rows[0].id);
+      } catch (notifError) {
+        console.error("Booking notification error:", notifError.message);
+      }
 
       return res.status(201).json({
         success: true,
@@ -1471,6 +1507,12 @@ app.patch(
 
         await client.query("COMMIT");
 
+        try {
+          await notifyDoctorOnPatientCancel(pool, cancelledAppt.id);
+        } catch (notifError) {
+          console.error("Cancel notification error:", notifError.message);
+        }
+
         res.json({
           success: true,
           message: "Appointment cancelled successfully.",
@@ -1533,6 +1575,7 @@ app.get(
         SELECT
           appointments.id,
           appointments.patient_id,
+          appointments.doctor_id,
           COALESCE(
             users.name,
             appointments.guest_name
@@ -1696,6 +1739,14 @@ app.patch(
            WHERE doctor_id = $1 AND current_appointment_id = $2`,
           [doctorId, appointmentId]
         );
+      }
+
+      if (status === "confirmed" || status === "cancelled") {
+        try {
+          await notifyPatientOnStatusChange(pool, result.rows[0].id, status);
+        } catch (notifError) {
+          console.error("Status notification error:", notifError.message);
+        }
       }
 
       return res.json({
@@ -2591,6 +2642,7 @@ app.get(
           appointments.id,
           appointments.patient_id,
           appointments.doctor_id,
+          appointments.doctor_id,
           patient_users.name AS patient_name,
           patient_users.phone AS patient_phone,
           doctor_users.name AS doctor_name,
@@ -2667,6 +2719,14 @@ app.patch(
           success: false,
           message: "Appointment not found",
         });
+      }
+
+      if (status === "confirmed" || status === "cancelled") {
+        try {
+          await notifyPatientOnStatusChange(pool, result.rows[0].id, status);
+        } catch (notifError) {
+          console.error("Admin status notification error:", notifError.message);
+        }
       }
 
       res.json({
@@ -4421,6 +4481,376 @@ app.patch("/api/doctor/appointments/:id/check-in", authenticateToken, async (req
     return res.status(500).json({ success: false, message: "Failed to check in patient." });
   }
 });
+
+/* =========================
+   RESCHEDULE APPOINTMENTS
+   Reuses slot validation, availability, advisory locks & token generation
+========================= */
+
+async function handleAppointmentReschedule(req, res, actorRole) {
+  const appointmentId = Number(req.params.id);
+  const { appointment_date, appointment_time } = req.body || {};
+
+  if (!Number.isInteger(appointmentId) || appointmentId <= 0) {
+    return res.status(400).json({ success: false, message: "Invalid appointment ID." });
+  }
+
+  if (!appointment_date || !appointment_time) {
+    return res.status(400).json({
+      success: false,
+      message: "New appointment date and time are required.",
+    });
+  }
+
+  let client;
+  try {
+    client = await pool.connect();
+    await client.query("BEGIN");
+
+    let ownerColumn = "";
+    let ownerId = null;
+
+    if (actorRole === "patient") {
+      const pRes = await client.query(`SELECT id FROM patients WHERE user_id = $1`, [req.user.id]);
+      if (pRes.rows.length === 0) {
+        await client.query("ROLLBACK");
+        return res.status(404).json({ success: false, message: "Patient profile not found." });
+      }
+      ownerColumn = "patient_id";
+      ownerId = pRes.rows[0].id;
+    } else if (actorRole === "doctor") {
+      const dRes = await client.query(`SELECT id FROM doctors WHERE user_id = $1`, [req.user.id]);
+      if (dRes.rows.length === 0) {
+        await client.query("ROLLBACK");
+        return res.status(404).json({ success: false, message: "Doctor profile not found." });
+      }
+      ownerColumn = "doctor_id";
+      ownerId = dRes.rows[0].id;
+    }
+
+    const apptRes = await client.query(
+      `SELECT
+         id,
+         patient_id,
+         doctor_id,
+         TO_CHAR(appointment_date, 'YYYY-MM-DD') AS old_date,
+         TO_CHAR(appointment_time, 'HH24:MI') AS old_time,
+         status,
+         queue_status,
+         token_number
+       FROM appointments
+       WHERE id = $1 AND ${ownerColumn} = $2
+       FOR UPDATE`,
+      [appointmentId, ownerId]
+    );
+
+    if (apptRes.rows.length === 0) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({
+        success: false,
+        message: "Appointment not found or access denied.",
+      });
+    }
+
+    const currentAppt = apptRes.rows[0];
+    if (!["pending", "confirmed"].includes(currentAppt.status)) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({
+        success: false,
+        message: "Only pending or confirmed appointments can be rescheduled.",
+      });
+    }
+
+    if (["in_consultation", "completed"].includes(currentAppt.queue_status)) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({
+        success: false,
+        message: "Cannot reschedule an appointment that is already in consultation or completed.",
+      });
+    }
+
+    const normNewTime = String(appointment_time).slice(0, 5);
+    if (currentAppt.old_date === appointment_date && currentAppt.old_time === normNewTime) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({
+        success: false,
+        message: "Appointment is already scheduled for this date and time.",
+      });
+    }
+
+    const slotReservation = await validateAndReserveSlot(client, {
+      doctorId: currentAppt.doctor_id,
+      appointmentDate: appointment_date,
+      appointmentTime: appointment_time,
+      excludeAppointmentId: currentAppt.id,
+      requireFutureTimePkt: true,
+    });
+
+    if (!slotReservation.ok) {
+      await client.query("ROLLBACK");
+      return res.status(slotReservation.status).json({
+        success: false,
+        message: slotReservation.message,
+      });
+    }
+
+    const updateRes = await client.query(
+      `UPDATE appointments
+       SET appointment_date = $1::date,
+           appointment_time = $2::time,
+           token_number = $3,
+           queue_status = 'booked',
+           check_in_time = NULL
+       WHERE id = $4
+       RETURNING id, patient_id, doctor_id,
+                 TO_CHAR(appointment_date, 'YYYY-MM-DD') AS appointment_date,
+                 appointment_time,
+                 (appointment_date = (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Karachi')::date) AS is_today,
+                 status, reason, token_number, queue_status, created_at`,
+      [appointment_date, appointment_time, slotReservation.assignedToken, currentAppt.id]
+    );
+
+    await client.query(
+      `UPDATE doctor_daily_queues
+       SET current_appointment_id = NULL,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE doctor_id = $1 AND current_appointment_id = $2`,
+      [currentAppt.doctor_id, currentAppt.id]
+    );
+
+    await client.query("COMMIT");
+
+    try {
+      await notifyOnReschedule(pool, {
+        appointmentId: currentAppt.id,
+        actorRole,
+        oldDate: currentAppt.old_date,
+        oldTime: currentAppt.old_time,
+        newDate: appointment_date,
+        newTime: appointment_time,
+        newToken: slotReservation.assignedToken,
+      });
+    } catch (notifError) {
+      console.error("Reschedule notification error:", notifError.message);
+    }
+
+    return res.json({
+      success: true,
+      message: "Appointment rescheduled successfully.",
+      appointment: updateRes.rows[0],
+    });
+  } catch (error) {
+    if (client) {
+      await client.query("ROLLBACK").catch(() => {});
+    }
+    return sendServerError(res, "Failed to reschedule appointment.", error);
+  } finally {
+    if (client) {
+      client.release();
+    }
+  }
+}
+
+app.patch("/api/appointments/:id/reschedule", authenticateToken, async (req, res) => {
+  if (req.user.role !== "patient") {
+    return res.status(403).json({ success: false, message: "Only patients can reschedule here." });
+  }
+  return handleAppointmentReschedule(req, res, "patient");
+});
+
+app.patch("/api/doctor/appointments/:id/reschedule", authenticateToken, async (req, res) => {
+  if (req.user.role !== "doctor") {
+    return res.status(403).json({ success: false, message: "Doctor access required." });
+  }
+  return handleAppointmentReschedule(req, res, "doctor");
+});
+
+/* =========================
+   NOTIFICATIONS (ROLE-SCOPED)
+========================= */
+
+function ensurePatientOrDoctor(req, res, next) {
+  if (!["patient", "doctor"].includes(req.user?.role)) {
+    return res.status(403).json({
+      success: false,
+      message: "Notifications are available for patient and doctor accounts only.",
+    });
+  }
+  next();
+}
+
+app.get("/api/notifications", authenticateToken, ensurePatientOrDoctor, async (req, res) => {
+  try {
+    if (req.user.role === "patient") {
+      try {
+        await generateDueAppointmentReminders(pool, { userId: req.user.id });
+      } catch (reminderError) {
+        console.error("Reminder sync error:", reminderError.message);
+      }
+    }
+
+    const unreadOnly = req.query.unread_only === "true";
+    const parsedLimit = Number(req.query.limit);
+    const limit = Number.isInteger(parsedLimit) && parsedLimit > 0 ? Math.min(parsedLimit, 100) : 50;
+
+    const listResult = await pool.query(
+      `SELECT
+         n.id,
+         n.user_id,
+         n.type,
+         n.title,
+         n.message,
+         n.appointment_id,
+         n.is_read,
+         (n.created_at AT TIME ZONE 'UTC') AS created_at
+       FROM public.notifications n
+       JOIN public.users u ON n.user_id = u.id
+       WHERE n.user_id = $1
+         AND u.role = $2
+         AND ($3::boolean = FALSE OR n.is_read = FALSE)
+       ORDER BY n.created_at DESC, n.id DESC
+       LIMIT $4`,
+      [req.user.id, req.user.role, unreadOnly, limit]
+    );
+
+    const unreadRes = await pool.query(
+      `SELECT COUNT(*)::integer AS unread_count
+       FROM public.notifications n
+       JOIN public.users u ON n.user_id = u.id
+       WHERE n.user_id = $1
+         AND u.role = $2
+         AND n.is_read = FALSE`,
+      [req.user.id, req.user.role]
+    );
+
+    return res.json({
+      success: true,
+      unread_count: unreadRes.rows[0]?.unread_count || 0,
+      notifications: listResult.rows,
+    });
+  } catch (error) {
+    return sendServerError(res, "Failed to load notifications.", error);
+  }
+});
+
+app.patch("/api/notifications/read-all", authenticateToken, ensurePatientOrDoctor, async (req, res) => {
+  try {
+    const result = await pool.query(
+      `UPDATE public.notifications n
+       SET is_read = TRUE
+       FROM public.users u
+       WHERE n.user_id = u.id
+         AND n.user_id = $1
+         AND u.role = $2
+         AND n.is_read = FALSE
+       RETURNING n.id`,
+      [req.user.id, req.user.role]
+    );
+
+    return res.json({
+      success: true,
+      updated_count: result.rows.length,
+      unread_count: 0,
+    });
+  } catch (error) {
+    return sendServerError(res, "Failed to mark all notifications as read.", error);
+  }
+});
+
+app.patch("/api/notifications/:id/read", authenticateToken, ensurePatientOrDoctor, async (req, res) => {
+  try {
+    const notificationId = Number(req.params.id);
+    if (!Number.isInteger(notificationId) || notificationId <= 0) {
+      return res.status(400).json({ success: false, message: "Invalid notification ID." });
+    }
+
+    const result = await pool.query(
+      `UPDATE public.notifications n
+       SET is_read = TRUE
+       FROM public.users u
+       WHERE n.user_id = u.id
+         AND n.id = $1
+         AND n.user_id = $2
+         AND u.role = $3
+       RETURNING n.id, n.user_id, n.type, n.title, n.message, n.appointment_id, n.is_read,
+                 (n.created_at AT TIME ZONE 'UTC') AS created_at`,
+      [notificationId, req.user.id, req.user.role]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: "Notification not found or access denied.",
+      });
+    }
+
+    const unreadRes = await pool.query(
+      `SELECT COUNT(*)::integer AS unread_count
+       FROM public.notifications n
+       JOIN public.users u ON n.user_id = u.id
+       WHERE n.user_id = $1
+         AND u.role = $2
+         AND n.is_read = FALSE`,
+      [req.user.id, req.user.role]
+    );
+
+    return res.json({
+      success: true,
+      notification: result.rows[0],
+      unread_count: unreadRes.rows[0]?.unread_count || 0,
+    });
+  } catch (error) {
+    return sendServerError(res, "Failed to mark notification as read.", error);
+  }
+});
+
+/* =========================
+   SCHEDULED APPOINTMENT REMINDERS (VERCEL CRON COMPATIBLE)
+========================= */
+
+async function handleAppointmentRemindersCron(req, res) {
+  const expectedSecret = process.env.CRON_SECRET ? process.env.CRON_SECRET.trim() : "";
+  if (!expectedSecret) {
+    return res.status(503).json({
+      success: false,
+      message: "CRON_SECRET is not configured on the server.",
+    });
+  }
+
+  const authHeader = req.headers.authorization || "";
+  const bearerToken = authHeader.startsWith("Bearer ") ? authHeader.slice(7).trim() : "";
+  const headerSecret = typeof req.headers["x-cron-secret"] === "string" ? req.headers["x-cron-secret"].trim() : "";
+  const providedSecret = bearerToken || headerSecret;
+
+  const providedBuf = Buffer.from(providedSecret, "utf8");
+  const expectedBuf = Buffer.from(expectedSecret, "utf8");
+  const authorized =
+    providedBuf.length > 0 &&
+    providedBuf.length === expectedBuf.length &&
+    crypto.timingSafeEqual(providedBuf, expectedBuf);
+
+  if (!authorized) {
+    return res.status(401).json({
+      success: false,
+      message: "Unauthorized cron request.",
+    });
+  }
+
+  try {
+    const createdReminders = await generateDueAppointmentReminders(pool);
+    return res.json({
+      success: true,
+      timezone: "Asia/Karachi",
+      reminders_created: createdReminders.length,
+      reminders: createdReminders,
+    });
+  } catch (error) {
+    return sendServerError(res, "Failed to run appointment reminder job.", error);
+  }
+}
+
+app.get("/api/cron/appointment-reminders", handleAppointmentRemindersCron);
+app.post("/api/cron/appointment-reminders", handleAppointmentRemindersCron);
 
 /* =========================
    START SERVER
