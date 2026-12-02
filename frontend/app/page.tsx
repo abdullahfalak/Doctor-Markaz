@@ -3,6 +3,7 @@
 import { useEffect, useState, useMemo } from "react";
 import Link from "next/link";
 import { API_URL, getImageUrl } from "@/lib/api";
+import { EmergencySosModal, IconSiren } from "@/components/EmergencySosModal";
 
 type Doctor = {
   id: number;
@@ -190,6 +191,7 @@ export default function HomePage() {
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   const [dashboardPath, setDashboardPath] = useState("/dashboard");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const [isSosModalOpen, setIsSosModalOpen] = useState(false);
 
   // ==========================================
   // Load Areas, Specializations & Login Status
@@ -1281,16 +1283,23 @@ export default function HomePage() {
               <h4 className="text-xs font-bold uppercase tracking-wider text-rose-400 mb-4">
                 Emergency Care Notice
               </h4>
-              <div className="rounded-xl bg-slate-900 border border-slate-800 p-4 text-xs text-slate-400 space-y-2">
+              <div className="rounded-xl bg-slate-900 border border-slate-800 p-4 text-xs text-slate-400 space-y-3">
                 <p>
                   Doctor Markaz facilitates scheduled outpatient clinic consultations only.
                 </p>
                 <p className="text-rose-300 font-semibold">
                   For acute medical emergencies, immediately contact emergency services or visit the nearest hospital:
                 </p>
-                <div className="font-bold text-white text-sm pt-1">
-                  🚑 Dial Rescue 1122 (KPK)
-                </div>
+                <button
+                  type="button"
+                  onClick={() => setIsSosModalOpen(true)}
+                  aria-label="Emergency SOS: Dial Rescue 1122 (KPK)"
+                  aria-haspopup="dialog"
+                  className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-red-600 hover:bg-red-700 border border-red-500/80 px-3.5 py-2.5 text-xs sm:text-sm font-extrabold text-white shadow-md shadow-red-950/40 transition active:scale-95 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-red-400 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-900"
+                >
+                  <IconSiren className="w-4 h-4 shrink-0" />
+                  <span>Dial Rescue 1122 (KPK)</span>
+                </button>
               </div>
             </div>
 
@@ -1308,6 +1317,12 @@ export default function HomePage() {
 
         </div>
       </footer>
+
+      {/* Shared Emergency SOS Confirmation Modal */}
+      <EmergencySosModal
+        isOpen={isSosModalOpen}
+        onClose={() => setIsSosModalOpen(false)}
+      />
 
     </main>
   );
