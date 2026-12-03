@@ -4853,6 +4853,267 @@ app.get("/api/cron/appointment-reminders", handleAppointmentRemindersCron);
 app.post("/api/cron/appointment-reminders", handleAppointmentRemindersCron);
 
 /* =========================
+   PATIENT PROFILE MANAGEMENT
+========================= */
+
+function ensurePatientRole(req, res, next) {
+  if (req.user?.role !== "patient") {
+    return res.status(403).json({
+      success: false,
+      message: "Patient access required.",
+    });
+  }
+  next();
+}
+
+function validatePatientProfileInput({ name, email, phone }) {
+  if (typeof name !== "string" || name.trim().length < 2 || name.trim().length > 100) {
+    return { ok: false, message: "Full name must be between 2 and 100 characters." };
+  }
+
+  if (typeof phone !== "string" || phone.trim().length === 0) {
+    return { ok: false, message: "Phone number is required." };
+  }
+
+  // Strip visual separators while preserving leading 03... or +923... prefix for login compatibility.
+  const cleanPhone = phone.trim().replace(/[\s()-]+/g, "");
+  if (cleanPhone.length > 20 || !/^(03\d{9}|\+923\d{9}|923\d{9}|\d{10,15})$/.test(cleanPhone)) {
+    return {
+      ok: false,
+      message: "Please enter a valid phone number (e.g. 03001234567).",
+    };
+  }
+
+  let cleanEmail = null;
+  if (email !== undefined && email !== null && String(email).trim() !== "") {
+    cleanEmail = String(email).trim().toLowerCase();
+    if (cleanEmail.length > 150 || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
+      return {
+        ok: false,
+        message: "Please enter a valid email address.",
+      };
+    }
+  }
+
+  return {
+    ok: true,
+    name: name.trim(),
+    phone: cleanPhone,
+    email: cleanEmail,
+  };
+}
+
+app.get("/api/patient/profile", authenticateToken, ensurePatientRole, async (req, res) => {
+  try {
+    const result = await pool.query(
+      `SELECT
+         u.id,
+         u.name,
+         u.email,
+         u.phone,
+         u.role,
+         u.created_at,
+         p.date_of_birth,
+         p.gender,
+         p.address
+       FROM public.users u
+       LEFT JOIN public.patients p ON p.user_id = u.id
+       WHERE u.id = $1 AND u.role = 'patient'
+       LIMIT 1`,
+      [req.user.id]
+    );
+
+    if (result.rows.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: "Patient profile not found.",
+      });
+    }
+
+    return res.json({
+      success: true,
+      profile: result.rows[0],
+    });
+  } catch (error) {
+    return sendServerError(res, "Failed to load patient profile.", error);
+  }
+});
+
+app.put("/api/patient/profile", authenticateToken, ensurePatientRole, async (req, res) => {
+  const validated = validatePatientProfileInput(req.body || {});
+  if (!validated.ok) {
+    return res.status(400).json({
+      success: false,
+      message: validated.message,
+    });
+  }
+
+  let client;
+  try {
+    client = await pool.connect();
+    await client.query("BEGIN");
+
+    const currentRes = await client.query(
+      `SELECT id
+       FROM public.users
+       WHERE id = $1 AND role = 'patient'
+       FOR UPDATE`,
+      [req.user.id]
+    );
+
+    if (currentRes.rows.length === 0) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({
+        success: false,
+        message: "Patient profile not found.",
+      });
+    }
+
+    const dupPhone = await client.query(
+      `SELECT id FROM public.users WHERE phone = $1 AND id <> $2 LIMIT 1`,
+      [validated.phone, req.user.id]
+    );
+    if (dupPhone.rows.length > 0) {
+      await client.query("ROLLBACK");
+      return res.status(409).json({
+        success: false,
+        message: "This phone number is already registered to another account.",
+      });
+    }
+
+    if (validated.email !== null) {
+      const dupEmail = await client.query(
+        `SELECT id FROM public.users WHERE email IS NOT NULL AND LOWER(email) = LOWER($1) AND id <> $2 LIMIT 1`,
+        [validated.email, req.user.id]
+      );
+      if (dupEmail.rows.length > 0) {
+        await client.query("ROLLBACK");
+        return res.status(409).json({
+          success: false,
+          message: "This email address is already registered to another account.",
+        });
+      }
+    }
+
+    const updateRes = await client.query(
+      `UPDATE public.users
+       SET name = $1,
+           email = $2,
+           phone = $3
+       WHERE id = $4 AND role = 'patient'
+       RETURNING id, name, email, phone, role, created_at`,
+      [validated.name, validated.email, validated.phone, req.user.id]
+    );
+
+    await client.query("COMMIT");
+
+    const updatedUser = updateRes.rows[0];
+    const token = jwt.sign(
+      {
+        id: updatedUser.id,
+        name: updatedUser.name,
+        phone: updatedUser.phone,
+        role: updatedUser.role,
+      },
+      process.env.JWT_SECRET,
+      { expiresIn: "7d" }
+    );
+
+    return res.json({
+      success: true,
+      message: "Profile updated successfully.",
+      user: updatedUser,
+      token,
+    });
+  } catch (error) {
+    if (client) {
+      await client.query("ROLLBACK").catch(() => {});
+    }
+
+    if (error && error.code === "23505") {
+      const detail = String(error.constraint || error.detail || "").toLowerCase();
+      return res.status(409).json({
+        success: false,
+        message: detail.includes("email")
+          ? "This email address is already registered to another account."
+          : "This phone number is already registered to another account.",
+      });
+    }
+
+    return sendServerError(res, "Failed to update patient profile.", error);
+  } finally {
+    if (client) {
+      client.release();
+    }
+  }
+});
+
+app.patch("/api/patient/password", authenticateToken, ensurePatientRole, async (req, res) => {
+  try {
+    const { current_password, new_password } = req.body || {};
+
+    if (typeof current_password !== "string" || current_password.length === 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Current password is required.",
+      });
+    }
+
+    if (typeof new_password !== "string" || new_password.length < 6 || new_password.length > 128) {
+      return res.status(400).json({
+        success: false,
+        message: "New password must be between 6 and 128 characters.",
+      });
+    }
+
+    if (new_password === current_password) {
+      return res.status(400).json({
+        success: false,
+        message: "New password must be different from your current password.",
+      });
+    }
+
+    const userRes = await pool.query(
+      `SELECT id, password
+       FROM public.users
+       WHERE id = $1 AND role = 'patient'
+       LIMIT 1`,
+      [req.user.id]
+    );
+
+    if (userRes.rows.length === 0) {
+      return res.status(404).json({
+        success: false,
+        message: "Patient account not found.",
+      });
+    }
+
+    const passwordMatch = await bcrypt.compare(current_password, userRes.rows[0].password);
+    if (!passwordMatch) {
+      return res.status(400).json({
+        success: false,
+        message: "Current password is incorrect.",
+      });
+    }
+
+    const hashedPassword = await bcrypt.hash(new_password, 10);
+    await pool.query(
+      `UPDATE public.users
+       SET password = $1
+       WHERE id = $2 AND role = 'patient'`,
+      [hashedPassword, req.user.id]
+    );
+
+    return res.json({
+      success: true,
+      message: "Password updated successfully.",
+    });
+  } catch (error) {
+    return sendServerError(res, "Failed to change password.", error);
+  }
+});
+
+/* =========================
    START SERVER
 ========================= */
 

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useState, useMemo } from "react";
+import { useCallback, useEffect, useState, useMemo } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
@@ -16,11 +16,13 @@ import {
 import { EmergencySosModal, IconSiren } from "@/components/EmergencySosModal";
 import { NotificationBell } from "@/components/NotificationBell";
 import { RescheduleModal } from "@/components/RescheduleModal";
+import { PatientProfileSection, PatientProfileUser } from "@/components/PatientProfileSection";
 import { useNotifications } from "@/lib/useNotifications";
 
 type User = {
   id: number;
   name: string;
+  email?: string | null;
   phone: string;
   role: string;
 };
@@ -163,8 +165,22 @@ export default function DashboardPage() {
   const [checkingInId, setCheckingInId] = useState<number | null>(null);
   const [reviews, setReviews] = useState<Record<number, Review | null>>({});
 
-  // Tab filter: "upcoming" | "pending" | "completed" | "cancelled" | "all"
-  const [activeTab, setActiveTab] = useState<"upcoming" | "pending" | "completed" | "cancelled" | "all">("upcoming");
+  // Tab filter: "upcoming" | "pending" | "completed" | "cancelled" | "all" | "profile"
+  const [activeTab, setActiveTab] = useState<"upcoming" | "pending" | "completed" | "cancelled" | "all" | "profile">("upcoming");
+
+  const handleProfileUpdated = useCallback((updatedUser: PatientProfileUser, newToken?: string) => {
+    setUser(updatedUser);
+    localStorage.setItem("doctorMarkazUser", JSON.stringify(updatedUser));
+    if (newToken) {
+      localStorage.setItem("doctorMarkazToken", newToken);
+    }
+  }, []);
+
+  const handleProfileUnauthorized = useCallback(() => {
+    localStorage.removeItem("doctorMarkazToken");
+    localStorage.removeItem("doctorMarkazUser");
+    router.push("/login");
+  }, [router]);
 
   // Shared Emergency SOS confirmation modal state
   const [isSosModalOpen, setIsSosModalOpen] = useState(false);
@@ -846,11 +862,32 @@ export default function DashboardPage() {
               <span>All ({appointments.length})</span>
             </button>
 
+            <button
+              type="button"
+              onClick={() => setActiveTab("profile")}
+              className={`pb-3.5 px-3 sm:px-4 text-xs sm:text-sm font-bold border-b-2 whitespace-nowrap transition flex items-center gap-2 cursor-pointer ${
+                activeTab === "profile"
+                  ? "border-[#0F766E] text-[#0F766E]"
+                  : "border-transparent text-slate-500 hover:text-slate-800"
+              }`}
+            >
+              <span>My Profile</span>
+            </button>
+
           </nav>
         </div>
 
+        {/* My Profile Section */}
+        {activeTab === "profile" && (
+          <PatientProfileSection
+            initialUser={user}
+            onProfileUpdated={handleProfileUpdated}
+            onUnauthorized={handleProfileUnauthorized}
+          />
+        )}
+
         {/* Loading State */}
-        {loading && (
+        {activeTab !== "profile" && loading && (
           <div className="rounded-3xl border border-slate-200/80 bg-white p-12 text-center shadow-sm">
             <div className="mx-auto mb-4 h-10 w-10 animate-spin rounded-full border-4 border-teal-100 border-t-[#0F766E]" />
             <p className="text-sm font-semibold text-slate-600">Retrieving your appointment records...</p>
@@ -858,7 +895,7 @@ export default function DashboardPage() {
         )}
 
         {/* Empty States */}
-        {!loading && displayAppointments.length === 0 && (
+        {activeTab !== "profile" && !loading && displayAppointments.length === 0 && (
           <div className="rounded-3xl border border-slate-200/80 bg-white p-12 text-center shadow-sm max-w-xl mx-auto">
             <div className="h-16 w-16 mx-auto rounded-2xl bg-teal-50 text-[#0F766E] flex items-center justify-center mb-4">
               <IconCalendar className="w-8 h-8" />
@@ -893,7 +930,7 @@ export default function DashboardPage() {
         )}
 
         {/* Appointments List */}
-        {!loading && displayAppointments.length > 0 && (
+        {activeTab !== "profile" && !loading && displayAppointments.length > 0 && (
           <div className="space-y-5">
             {displayAppointments.map((appointment) => (
               <AppointmentCard
