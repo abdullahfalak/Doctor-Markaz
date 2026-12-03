@@ -3734,69 +3734,73 @@ app.get("/api/doctors/:id/alternatives", async (req, res) => {
 });
 
 /* =========================
-   ADMIN IMAGE UPLOAD
+   IMAGE UPLOAD HELPERS & ADMIN UPLOAD
 ========================= */
+
+function guardCloudinaryConfigured(req, res, next) {
+  if (isProduction && !hasCloudinary) {
+    return res.status(503).json({
+      success: false,
+      message:
+        "Image uploads are temporarily disabled in this production deployment.",
+    });
+  }
+  next();
+}
+
+async function handleSingleImageUpload(req, res) {
+  try {
+    if (!req.file) {
+      return res.status(400).json({
+        success: false,
+        message: "Please select an image.",
+      });
+    }
+
+    let imageUrl;
+
+    if (hasCloudinary) {
+      // Production / Cloudinary mode: stream in-memory buffer directly to Cloudinary CDN
+      const uploadResult = await new Promise((resolve, reject) => {
+        const stream = cloudinary.uploader.upload_stream(
+          {
+            folder: "doctor-markaz/doctors",
+            resource_type: "image",
+            transformation: [
+              { width: 500, height: 500, crop: "limit", quality: "auto", fetch_format: "auto" },
+            ],
+          },
+          (error, result) => {
+            if (error) return reject(error);
+            resolve(result);
+          }
+        );
+        stream.end(req.file.buffer);
+      });
+
+      imageUrl = uploadResult.secure_url;
+    } else {
+      // Development mode: local disk storage URL
+      imageUrl = `/uploads/${req.file.filename}`;
+    }
+
+    return res.json({
+      success: true,
+      message: "Image uploaded successfully.",
+      imageUrl,
+    });
+  } catch (error) {
+    return sendServerError(res, "Image upload failed.", error);
+  }
+}
 
 app.post(
   "/api/admin/upload-image",
   authenticateToken,
   authenticateAdmin,
-  (req, res, next) => {
-    if (isProduction && !hasCloudinary) {
-      return res.status(503).json({
-        success: false,
-        message:
-          "Image uploads are temporarily disabled in this production deployment.",
-      });
-    }
-    next();
-  },
+  guardCloudinaryConfigured,
   upload.single("image"),
-  async (req, res) => {
-    try {
-      if (!req.file) {
-        return res.status(400).json({
-          success: false,
-          message: "Please select an image.",
-        });
-      }
-
-      let imageUrl;
-
-      if (hasCloudinary) {
-        // Production / Cloudinary mode: stream in-memory buffer directly to Cloudinary CDN
-        const uploadResult = await new Promise((resolve, reject) => {
-          const stream = cloudinary.uploader.upload_stream(
-            {
-              folder: "doctor-markaz/doctors",
-              resource_type: "image",
-              transformation: [
-                { width: 500, height: 500, crop: "limit", quality: "auto", fetch_format: "auto" },
-              ],
-            },
-            (error, result) => {
-              if (error) return reject(error);
-              resolve(result);
-            }
-          );
-          stream.end(req.file.buffer);
-        });
-
-        imageUrl = uploadResult.secure_url;
-      } else {
-        // Development mode: local disk storage URL
-        imageUrl = `/uploads/${req.file.filename}`;
-      }
-
-      res.json({
-        success: true,
-        message: "Image uploaded successfully.",
-        imageUrl,
-      });
-    } catch (error) {
-      return sendServerError(res, "Image upload failed.", error);
-    }
-  }
+  handleSingleImageUpload
 );
 
 /* ==========================================================================
@@ -5048,7 +5052,7 @@ app.put("/api/patient/profile", authenticateToken, ensurePatientRole, async (req
   }
 });
 
-app.patch("/api/patient/password", authenticateToken, ensurePatientRole, async (req, res) => {
+async function changeUserPassword(req, res, { expectedRole, notFoundMessage }) {
   try {
     const { current_password, new_password } = req.body || {};
 
@@ -5076,15 +5080,15 @@ app.patch("/api/patient/password", authenticateToken, ensurePatientRole, async (
     const userRes = await pool.query(
       `SELECT id, password
        FROM public.users
-       WHERE id = $1 AND role = 'patient'
+       WHERE id = $1 AND role = $2
        LIMIT 1`,
-      [req.user.id]
+      [req.user.id, expectedRole]
     );
 
     if (userRes.rows.length === 0) {
       return res.status(404).json({
         success: false,
-        message: "Patient account not found.",
+        message: notFoundMessage,
       });
     }
 
@@ -5100,8 +5104,8 @@ app.patch("/api/patient/password", authenticateToken, ensurePatientRole, async (
     await pool.query(
       `UPDATE public.users
        SET password = $1
-       WHERE id = $2 AND role = 'patient'`,
-      [hashedPassword, req.user.id]
+       WHERE id = $2 AND role = $3`,
+      [hashedPassword, req.user.id, expectedRole]
     );
 
     return res.json({
@@ -5111,7 +5115,314 @@ app.patch("/api/patient/password", authenticateToken, ensurePatientRole, async (
   } catch (error) {
     return sendServerError(res, "Failed to change password.", error);
   }
+}
+
+app.patch("/api/patient/password", authenticateToken, ensurePatientRole, (req, res) =>
+  changeUserPassword(req, res, {
+    expectedRole: "patient",
+    notFoundMessage: "Patient account not found.",
+  })
+);
+
+/* =========================
+   DOCTOR PROFILE MANAGEMENT
+========================= */
+
+function ensureDoctorRole(req, res, next) {
+  if (req.user?.role !== "doctor") {
+    return res.status(403).json({
+      success: false,
+      message: "Doctor access required.",
+    });
+  }
+  next();
+}
+
+function validateDoctorProfileInput(body = {}) {
+  const {
+    name,
+    specialization_id,
+    area_id,
+    qualification,
+    experience,
+    consultation_fee,
+    clinic_name,
+    address,
+    bio,
+    profile_image,
+  } = body;
+
+  if (typeof name !== "string" || name.trim().length < 2 || name.trim().length > 100) {
+    return { ok: false, message: "Full name must be between 2 and 100 characters." };
+  }
+
+  const parsedSpecId = Number(specialization_id);
+  if (!Number.isInteger(parsedSpecId) || parsedSpecId <= 0) {
+    return { ok: false, message: "Please select a valid specialization." };
+  }
+
+  const parsedAreaId = Number(area_id);
+  if (!Number.isInteger(parsedAreaId) || parsedAreaId <= 0) {
+    return { ok: false, message: "Please select a valid practice area." };
+  }
+
+  const cleanQualification = qualification ? String(qualification).trim() : null;
+  if (cleanQualification && cleanQualification.length > 200) {
+    return { ok: false, message: "Qualification must be 200 characters or fewer." };
+  }
+
+  const parsedExp =
+    experience === undefined || experience === null || experience === ""
+      ? 0
+      : Number(experience);
+  if (!Number.isInteger(parsedExp) || parsedExp < 0 || parsedExp > 80) {
+    return { ok: false, message: "Experience must be a whole number between 0 and 80 years." };
+  }
+
+  const parsedFee =
+    consultation_fee === undefined || consultation_fee === null || consultation_fee === ""
+      ? 0
+      : Number(consultation_fee);
+  if (!Number.isFinite(parsedFee) || parsedFee < 0 || parsedFee > 1000000) {
+    return { ok: false, message: "Consultation fee must be a valid non-negative amount." };
+  }
+
+  const cleanClinicName = clinic_name ? String(clinic_name).trim() : null;
+  if (cleanClinicName && cleanClinicName.length > 200) {
+    return { ok: false, message: "Clinic name must be 200 characters or fewer." };
+  }
+
+  const cleanAddress = address ? String(address).trim() : null;
+  if (cleanAddress && cleanAddress.length > 1000) {
+    return { ok: false, message: "Clinic address must be 1000 characters or fewer." };
+  }
+
+  const cleanBio = bio ? String(bio).trim() : null;
+  if (cleanBio && cleanBio.length > 2000) {
+    return { ok: false, message: "Professional bio must be 2000 characters or fewer." };
+  }
+
+  let cleanProfileImage = null;
+  if (profile_image !== undefined && profile_image !== null && String(profile_image).trim() !== "") {
+    const rawImg = String(profile_image).trim();
+    const isSafeUrl =
+      rawImg.startsWith("/uploads/") ||
+      rawImg.startsWith("https://") ||
+      rawImg.startsWith("http://");
+    if (!isSafeUrl || rawImg.length > 1000) {
+      return { ok: false, message: "Invalid profile image URL." };
+    }
+    cleanProfileImage = rawImg;
+  }
+
+  return {
+    ok: true,
+    data: {
+      name: name.trim(),
+      specialization_id: parsedSpecId,
+      area_id: parsedAreaId,
+      qualification: cleanQualification,
+      experience: parsedExp,
+      consultation_fee: parsedFee,
+      clinic_name: cleanClinicName,
+      address: cleanAddress,
+      bio: cleanBio,
+      profile_image: cleanProfileImage,
+    },
+  };
+}
+
+async function fetchDoctorProfileByUserId(db, userId) {
+  const res = await db.query(
+    `SELECT
+       d.id,
+       d.user_id,
+       u.name,
+       u.email,
+       u.phone,
+       u.role,
+       d.specialization_id,
+       s.name AS specialization,
+       d.area_id,
+       a.name AS area,
+       d.qualification,
+       d.experience,
+       d.consultation_fee,
+       d.clinic_name,
+       d.address,
+       d.bio,
+       d.profile_image,
+       d.is_verified,
+       d.created_at
+     FROM public.doctors d
+     JOIN public.users u ON d.user_id = u.id
+     LEFT JOIN public.specializations s ON d.specialization_id = s.id
+     LEFT JOIN public.areas a ON d.area_id = a.id
+     WHERE d.user_id = $1 AND u.role = 'doctor'
+     LIMIT 1`,
+    [userId]
+  );
+  return res.rows[0] || null;
+}
+
+app.get("/api/doctor/profile", authenticateToken, ensureDoctorRole, async (req, res) => {
+  try {
+    const profile = await fetchDoctorProfileByUserId(pool, req.user.id);
+    if (!profile) {
+      return res.status(404).json({
+        success: false,
+        message: "Doctor profile not found.",
+      });
+    }
+
+    return res.json({
+      success: true,
+      profile,
+    });
+  } catch (error) {
+    return sendServerError(res, "Failed to load doctor profile.", error);
+  }
 });
+
+app.put("/api/doctor/profile", authenticateToken, ensureDoctorRole, async (req, res) => {
+  const validated = validateDoctorProfileInput(req.body || {});
+  if (!validated.ok) {
+    return res.status(400).json({
+      success: false,
+      message: validated.message,
+    });
+  }
+
+  const d = validated.data;
+  let client;
+
+  try {
+    client = await pool.connect();
+    await client.query("BEGIN");
+
+    const existingDocRes = await client.query(
+      `SELECT doc.id, doc.user_id
+       FROM public.doctors doc
+       JOIN public.users u ON doc.user_id = u.id
+       WHERE doc.user_id = $1 AND u.role = 'doctor'
+       FOR UPDATE`,
+      [req.user.id]
+    );
+
+    if (existingDocRes.rows.length === 0) {
+      await client.query("ROLLBACK");
+      return res.status(404).json({
+        success: false,
+        message: "Doctor profile not found.",
+      });
+    }
+
+    const specCheck = await client.query(
+      `SELECT id FROM public.specializations WHERE id = $1 LIMIT 1`,
+      [d.specialization_id]
+    );
+    if (specCheck.rows.length === 0) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({
+        success: false,
+        message: "Invalid specialization selected.",
+      });
+    }
+
+    const areaCheck = await client.query(
+      `SELECT id FROM public.areas WHERE id = $1 LIMIT 1`,
+      [d.area_id]
+    );
+    if (areaCheck.rows.length === 0) {
+      await client.query("ROLLBACK");
+      return res.status(400).json({
+        success: false,
+        message: "Invalid practice area selected.",
+      });
+    }
+
+    // Only allowlisted user field (`name`) updated; `role`, `phone`, `email` stay intact.
+    await client.query(
+      `UPDATE public.users
+       SET name = $1
+       WHERE id = $2 AND role = 'doctor'`,
+      [d.name, req.user.id]
+    );
+
+    // Explicitly update only safe editable doctor profile fields; never modify `is_verified` or `user_id`.
+    await client.query(
+      `UPDATE public.doctors
+       SET specialization_id = $1,
+           area_id = $2,
+           qualification = $3,
+           experience = $4,
+           consultation_fee = $5,
+           clinic_name = $6,
+           address = $7,
+           bio = $8,
+           profile_image = $9
+       WHERE user_id = $10`,
+      [
+        d.specialization_id,
+        d.area_id,
+        d.qualification,
+        d.experience,
+        d.consultation_fee,
+        d.clinic_name,
+        d.address,
+        d.bio,
+        d.profile_image,
+        req.user.id,
+      ]
+    );
+
+    await client.query("COMMIT");
+
+    const updatedProfile = await fetchDoctorProfileByUserId(pool, req.user.id);
+    const token = jwt.sign(
+      {
+        id: updatedProfile.user_id,
+        name: updatedProfile.name,
+        phone: updatedProfile.phone,
+        role: updatedProfile.role,
+      },
+      process.env.JWT_SECRET,
+      { expiresIn: "7d" }
+    );
+
+    return res.json({
+      success: true,
+      message: "Doctor profile updated successfully.",
+      profile: updatedProfile,
+      token,
+    });
+  } catch (error) {
+    if (client) {
+      await client.query("ROLLBACK").catch(() => {});
+    }
+    return sendServerError(res, "Failed to update doctor profile.", error);
+  } finally {
+    if (client) {
+      client.release();
+    }
+  }
+});
+
+app.post(
+  "/api/doctor/upload-image",
+  authenticateToken,
+  ensureDoctorRole,
+  guardCloudinaryConfigured,
+  upload.single("image"),
+  handleSingleImageUpload
+);
+
+app.patch("/api/doctor/password", authenticateToken, ensureDoctorRole, (req, res) =>
+  changeUserPassword(req, res, {
+    expectedRole: "doctor",
+    notFoundMessage: "Doctor account not found.",
+  })
+);
 
 /* =========================
    START SERVER

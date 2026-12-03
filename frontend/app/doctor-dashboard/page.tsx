@@ -6,6 +6,7 @@ import Link from "next/link";
 import { API_URL, formatDate, formatTime, getStatusClass, getImageUrl, getQueueStatusBadge } from "@/lib/api";
 import { NotificationBell } from "@/components/NotificationBell";
 import { RescheduleModal } from "@/components/RescheduleModal";
+import { DoctorProfileSection } from "@/components/DoctorProfileSection";
 import { useNotifications } from "@/lib/useNotifications";
 
 type Appointment = {
@@ -193,8 +194,8 @@ export default function DoctorDashboard() {
   const [queueMessage, setQueueMessage] = useState("");
   const [queueError, setQueueError] = useState("");
 
-  // Navigation tab state: "queue" | "appointments" | "schedule"
-  const [activeTab, setActiveTab] = useState<"queue" | "appointments" | "schedule">("queue");
+  // Navigation tab state: "queue" | "appointments" | "schedule" | "profile"
+  const [activeTab, setActiveTab] = useState<"queue" | "appointments" | "schedule" | "profile">("queue");
   // Appointments filter: "all" | "pending" | "upcoming" | "completed" | "cancelled"
   const [apptFilter, setApptFilter] = useState<"all" | "pending" | "upcoming" | "completed" | "cancelled">("all");
 
@@ -470,11 +471,27 @@ export default function DoctorDashboard() {
     router.push("/login");
   };
 
-  const handleUnauthorized = () => {
+  const handleUnauthorized = useCallback(() => {
     localStorage.removeItem("doctorMarkazToken");
     localStorage.removeItem("doctorMarkazUser");
     router.push("/login");
-  };
+  }, [router]);
+
+  const handleDoctorProfileUpdated = useCallback((updatedName: string, newToken?: string) => {
+    if (updatedName) {
+      setDoctorName(updatedName);
+    }
+    try {
+      const rawUser = localStorage.getItem("doctorMarkazUser");
+      if (rawUser) {
+        const parsed = JSON.parse(rawUser);
+        localStorage.setItem("doctorMarkazUser", JSON.stringify({ ...parsed, name: updatedName || parsed.name }));
+      }
+    } catch {}
+    if (newToken) {
+      localStorage.setItem("doctorMarkazToken", newToken);
+    }
+  }, []);
 
   // ==========================================
   // Get Doctor Appointments
@@ -1083,6 +1100,19 @@ export default function DoctorDashboard() {
             >
               <IconClipboardList className="w-4 h-4 shrink-0" />
               <span>Weekly Practice Schedule</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab("profile")}
+              className={`pb-3 sm:pb-4 px-3 sm:px-4 text-xs sm:text-sm font-bold border-b-2 transition flex items-center gap-1.5 sm:gap-2 cursor-pointer ${
+                activeTab === "profile"
+                  ? "border-[#0F766E] text-[#0F766E]"
+                  : "border-transparent text-slate-500 hover:text-slate-800"
+              }`}
+            >
+              <IconUser className="w-4 h-4 shrink-0" />
+              <span>My Profile</span>
             </button>
 
           </nav>
@@ -1753,6 +1783,17 @@ export default function DoctorDashboard() {
               </div>
             )}
           </section>
+        )}
+
+        {/* ======================================
+            TAB 4: MY PROFILE & CREDENTIALS
+        ======================================= */}
+        {activeTab === "profile" && (
+          <DoctorProfileSection
+            onProfileUpdated={handleDoctorProfileUpdated}
+            onUnauthorized={handleUnauthorized}
+            onGoToSchedule={() => setActiveTab("schedule")}
+          />
         )}
 
       </div>
