@@ -411,9 +411,10 @@ export default function VideoConsultationPage() {
               )}
             </div>
 
-            {/* Active Embedded Jitsi Call or Role Pre-Join Waiting Lobby */}
+            {/* Active Native P2P WebRTC Call or Role Pre-Join Waiting Lobby */}
             {callActive ? (
               <VideoCallRoom
+                appointmentId={appointment.id}
                 session={session}
                 onLeave={handleLeaveCall}
                 onDoctorComplete={role === "doctor" ? handleDoctorCompleteCall : undefined}
@@ -423,7 +424,7 @@ export default function VideoConsultationPage() {
               <div className="rounded-2xl sm:rounded-3xl border border-slate-200 bg-white p-6 sm:p-8 shadow-sm space-y-5">
                 {session.isPrototype && (
                   <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900 leading-relaxed">
-                    <strong>Prototype Notice (Public Jitsi meet.jit.si):</strong> This embedded video prototype is strictly for synthetic testing and is <strong>not approved for real patient consultations</strong> until provider-level JWT room authentication is enabled via JaaS or self-hosted Jitsi. Calls are not recorded.
+                    <strong>Prototype Notice (Native P2P WebRTC + Public STUN Only):</strong> Local signaling testing only. Without a self-hosted TURN relay, calls across strict NAT/mobile carrier CGNAT or firewalls may fail, and public STUN exposes peer public IPs. Not enabled for production.
                   </div>
                 )}
 
@@ -471,7 +472,7 @@ export default function VideoConsultationPage() {
                       Ready to Start Video Consultation
                     </h2>
                     <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                      Clicking <strong>Start Video Call</strong> launches the embedded Jitsi room inside Doctor Markaz and sends an in-app notification to {appointment.patient_name}. Leaving the room does not complete the appointment until you click <strong>Complete Consultation</strong>.
+                      Clicking <strong>Start Video Call</strong> opens the native peer-to-peer WebRTC room inside Doctor Markaz and sends an in-app notification to {appointment.patient_name}. Leaving the room does not complete the appointment until you click <strong>Complete Consultation</strong>.
                     </p>
 
                     <div className="flex flex-wrap items-center gap-3 pt-1">

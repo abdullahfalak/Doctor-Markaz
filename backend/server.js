@@ -1,5 +1,6 @@
 
 const express = require("express");
+const http = require("http");
 const cors = require("cors");
 const dotenv = require("dotenv");
 const { Pool } = require("pg");
@@ -28,9 +29,15 @@ const {
   isVideoFeatureEnabled,
   getVideoProviderConfig,
   generateVideoRoomName,
-  evaluatePktJoinWindow,
+  loadVideoAppointmentForActor,
+  validateEligibleVideoAppointment,
+  ensureRoomNameForAppointment,
   buildVideoSessionPayload,
 } = require("./videoService");
+const {
+  attachVideoSignaling,
+  emitConsultationEnded,
+} = require("./signalingService");
 
 /* =========================
    ENVIRONMENT CONFIGURATION
@@ -168,26 +175,18 @@ const envAllowedOrigins = process.env.ALLOWED_ORIGINS
 
 const allowedOrigins = Array.from(new Set([...defaultAllowedOrigins, ...envAllowedOrigins]));
 
+function isOriginAllowed(origin) {
+  if (!origin) return true;
+  if (allowedOrigins.includes(origin)) return true;
+  if (/^https:\/\/doctor-markaz(-[a-z0-9-]+)?\.vercel\.app$/.test(origin)) return true;
+  if (!isProduction && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin)) return true;
+  return false;
+}
+
 app.use(
   cors({
     origin: function (origin, callback) {
-      // Allow requests with no origin (e.g. server-to-server, curl, mobile apps)
-      if (!origin) {
-        return callback(null, true);
-      }
-
-      // Check explicit allowed origins list
-      if (allowedOrigins.includes(origin)) {
-        return callback(null, true);
-      }
-
-      // Allow any Vercel deployment of Doctor Markaz (production, preview, branch URLs)
-      if (/^https:\/\/doctor-markaz(-[a-z0-9-]+)?\.vercel\.app$/.test(origin)) {
-        return callback(null, true);
-      }
-
-      // In development, allow any local port
-      if (!isProduction && /^http:\/\/localhost(:\d+)?$/.test(origin)) {
+      if (isOriginAllowed(origin)) {
         return callback(null, true);
       }
 
@@ -1473,7 +1472,7 @@ app.get(
           appointments.queue_status,
           appointments.check_in_time,
           COALESCE(appointments.consultation_mode, 'in_person') AS consultation_mode,
-          COALESCE(appointments.video_provider, 'jitsi_public') AS video_provider,
+          COALESCE(appointments.video_provider, 'webrtc_p2p') AS video_provider,
           COALESCE(appointments.video_call_status, 'not_started') AS video_call_status,
           appointments.video_started_at,
           appointments.video_ended_at,
@@ -1689,7 +1688,7 @@ app.get(
           appointments.check_in_time,
           appointments.reason,
           COALESCE(appointments.consultation_mode, 'in_person') AS consultation_mode,
-          COALESCE(appointments.video_provider, 'jitsi_public') AS video_provider,
+          COALESCE(appointments.video_provider, 'webrtc_p2p') AS video_provider,
           COALESCE(appointments.video_call_status, 'not_started') AS video_call_status,
           appointments.video_started_at,
           appointments.video_ended_at,
@@ -1844,7 +1843,7 @@ app.patch(
                   appointment_time, status, queue_status, token_number,
                   check_in_time, reason,
                   COALESCE(consultation_mode, 'in_person') AS consultation_mode,
-                  COALESCE(video_provider, 'jitsi_public') AS video_provider,
+                  COALESCE(video_provider, 'webrtc_p2p') AS video_provider,
                   COALESCE(video_call_status, 'not_started') AS video_call_status,
                   video_started_at, video_ended_at, created_at
         `,
@@ -1865,6 +1864,7 @@ app.patch(
            WHERE doctor_id = $1 AND current_appointment_id = $2`,
           [doctorId, appointmentId]
         );
+        emitConsultationEnded(appointmentId, status).catch(() => {});
       }
 
       if (status === "confirmed" || status === "cancelled") {
@@ -5595,150 +5595,6 @@ app.patch("/api/doctor/password", authenticateToken, ensureDoctorRole, (req, res
    EMBEDDED VIDEO CONSULTATION ROUTES
 ========================= */
 
-async function loadVideoAppointmentForActor(db, appointmentId, user) {
-  const res = await db.query(
-    `SELECT
-       a.id,
-       a.patient_id,
-       a.doctor_id,
-       TO_CHAR(a.appointment_date, 'YYYY-MM-DD') AS appointment_date,
-       TO_CHAR(a.appointment_time, 'HH24:MI:SS') AS appointment_time,
-       (a.appointment_date > (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Karachi')::date) AS is_future,
-       a.status,
-       a.queue_status,
-       a.token_number,
-       a.reason,
-       COALESCE(a.consultation_mode, 'in_person') AS consultation_mode,
-       COALESCE(a.video_provider, 'jitsi_public') AS video_provider,
-       a.video_room_name,
-       COALESCE(a.video_call_status, 'not_started') AS video_call_status,
-       a.video_started_at,
-       a.video_ended_at,
-       d.user_id AS doctor_user_id,
-       du.name AS doctor_name,
-       d.clinic_name,
-       s.name AS specialization,
-       p.user_id AS patient_user_id,
-       pu.name AS patient_name
-     FROM public.appointments a
-     JOIN public.doctors d ON a.doctor_id = d.id
-     JOIN public.users du ON d.user_id = du.id
-     LEFT JOIN public.specializations s ON d.specialization_id = s.id
-     LEFT JOIN public.patients p ON a.patient_id = p.id
-     LEFT JOIN public.users pu ON p.user_id = pu.id
-     WHERE a.id = $1
-     LIMIT 1`,
-    [appointmentId]
-  );
-
-  if (res.rows.length === 0) {
-    return { ok: false, status: 404, message: "Appointment not found." };
-  }
-
-  const appt = res.rows[0];
-  const isOwner =
-    (user.role === "patient" && appt.patient_id !== null && appt.patient_user_id === user.id) ||
-    (user.role === "doctor" && appt.doctor_user_id === user.id);
-
-  if (!isOwner) {
-    return {
-      ok: false,
-      status: 403,
-      message: "You do not have permission to access this video consultation.",
-    };
-  }
-
-  return { ok: true, appointment: appt };
-}
-
-function validateEligibleVideoAppointment(appt) {
-  if (appt.consultation_mode !== CONSULTATION_MODES.ONLINE_VIDEO) {
-    return {
-      ok: false,
-      status: 400,
-      code: "NOT_VIDEO_APPOINTMENT",
-      message: "This appointment is an In-Person clinic visit and does not have a video room.",
-    };
-  }
-
-  if (appt.status === "pending") {
-    return {
-      ok: false,
-      status: 403,
-      code: "APPOINTMENT_PENDING",
-      message: "Video consultation will unlock after the doctor confirms this appointment.",
-    };
-  }
-
-  if (appt.status === "cancelled") {
-    return {
-      ok: false,
-      status: 403,
-      code: "APPOINTMENT_CANCELLED",
-      message: "Cancelled appointments cannot join a video consultation.",
-    };
-  }
-
-  if (appt.status === "completed" || appt.video_call_status === VIDEO_CALL_STATUSES.ENDED) {
-    return {
-      ok: false,
-      status: 403,
-      code: "CONSULTATION_ENDED",
-      message: "This video consultation has already ended.",
-    };
-  }
-
-  if (appt.status !== "confirmed") {
-    return {
-      ok: false,
-      status: 403,
-      code: "APPOINTMENT_NOT_CONFIRMED",
-      message: "Only confirmed Online Video appointments can join a call.",
-    };
-  }
-
-  const windowCheck = evaluatePktJoinWindow(appt.appointment_date, appt.appointment_time, {
-    videoCallStatus: appt.video_call_status,
-  });
-
-  if (!windowCheck.allowed) {
-    return {
-      ok: false,
-      status: 403,
-      code: windowCheck.code,
-      message: windowCheck.message,
-      joinWindow: {
-        windowStartPkt: windowCheck.windowStartPkt,
-        windowEndPkt: windowCheck.windowEndPkt,
-        minutesUntilOpen: windowCheck.minutesUntilOpen || 0,
-      },
-    };
-  }
-
-  return {
-    ok: true,
-    joinWindow: {
-      windowStartPkt: windowCheck.windowStartPkt,
-      windowEndPkt: windowCheck.windowEndPkt,
-    },
-  };
-}
-
-async function ensureRoomNameForAppointment(db, appt) {
-  if (appt.video_room_name) {
-    return appt.video_room_name;
-  }
-  const generated = generateVideoRoomName(appt.id);
-  const res = await db.query(
-    `UPDATE public.appointments
-     SET video_room_name = COALESCE(video_room_name, $1)
-     WHERE id = $2
-     RETURNING video_room_name`,
-    [generated, appt.id]
-  );
-  return res.rows[0]?.video_room_name || generated;
-}
-
 app.get("/api/appointments/:id/video-session", authenticateToken, async (req, res) => {
   try {
     if (req.user.role !== "patient" && req.user.role !== "doctor") {
@@ -5875,7 +5731,7 @@ app.post("/api/doctor/appointments/:id/video/start", authenticateToken, ensureDo
        WHERE id = $1 AND doctor_id = $2
        RETURNING id, status, queue_status,
                  COALESCE(consultation_mode, 'in_person') AS consultation_mode,
-                 COALESCE(video_provider, 'jitsi_public') AS video_provider,
+                 COALESCE(video_provider, 'webrtc_p2p') AS video_provider,
                  video_call_status, video_started_at, video_ended_at`,
       [appointmentId, appt.doctor_id]
     );
@@ -5954,7 +5810,7 @@ app.post("/api/doctor/appointments/:id/video/end", authenticateToken, ensureDoct
        WHERE id = $1 AND doctor_id = $3
        RETURNING id, status, queue_status,
                  COALESCE(consultation_mode, 'in_person') AS consultation_mode,
-                 COALESCE(video_provider, 'jitsi_public') AS video_provider,
+                 COALESCE(video_provider, 'webrtc_p2p') AS video_provider,
                  video_call_status, video_started_at, video_ended_at`,
       [appointmentId, shouldComplete, appt.doctor_id]
     );
@@ -5967,6 +5823,8 @@ app.post("/api/doctor/appointments/:id/video/end", authenticateToken, ensureDoct
         [appt.doctor_id, appointmentId]
       );
     }
+
+    emitConsultationEnded(appointmentId, shouldComplete ? "completed" : "ended").catch(() => {});
 
     return res.json({
       success: true,
@@ -5981,11 +5839,18 @@ app.post("/api/doctor/appointments/:id/video/end", authenticateToken, ensureDoct
 });
 
 /* =========================
-   START SERVER
+   START SERVER + SOCKET.IO SIGNALING
 ========================= */
 
 const PORT = process.env.PORT || 5000;
+const server = http.createServer(app);
 
-app.listen(PORT, "0.0.0.0", () => {
-  console.log(`Doctor Markaz Backend running on port ${PORT}`);
+attachVideoSignaling(server, {
+  pool,
+  jwtSecret: process.env.JWT_SECRET,
+  isOriginAllowed,
+});
+
+server.listen(PORT, "0.0.0.0", () => {
+  console.log(`Doctor Markaz Backend + WebRTC Signaling running on port ${PORT}`);
 });

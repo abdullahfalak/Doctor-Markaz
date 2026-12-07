@@ -754,7 +754,7 @@ export default function BookAppointmentPage() {
 
               {consultationMode === "online_video" && doctor?.can_book_video && (
                 <div className="mt-2.5 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 leading-relaxed">
-                  <strong>Prototype Notice:</strong> Online video calls use public Jitsi (meet.jit.si) for testing only and are not approved for real patient consultations. Your chosen slot is reserved to prevent double-booking.
+                  <strong>Prototype Notice:</strong> Online video calls use native browser-to-browser WebRTC with public STUN for local testing only (no TURN relay; strict firewalls/CGNAT may block direct P2P). Your chosen slot is reserved to prevent double-booking.
                 </div>
               )}
             </div>

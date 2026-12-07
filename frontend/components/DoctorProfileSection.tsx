@@ -760,7 +760,7 @@ export function DoctorProfileSection({
 
                 {supportsVideo && videoFeatureEnabled && (
                   <p className="mt-2.5 text-[11px] font-medium text-amber-900 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 leading-relaxed">
-                    Prototype Notice: Uses free public Jitsi (meet.jit.si) for synthetic testing only — not approved for real patient consultations until JaaS or self-hosted JWT room authentication is enabled.
+                    Prototype Notice: Uses native browser-to-browser WebRTC with free public STUN (local signaling testing only — no TURN relay, not enabled for production).
                   </p>
                 )}
               </div>
