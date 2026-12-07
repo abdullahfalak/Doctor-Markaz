@@ -18,9 +18,19 @@ const {
   notifyDoctorOnBooking,
   notifyDoctorOnPatientCancel,
   notifyPatientOnStatusChange,
+  notifyPatientVideoStarted,
   notifyOnReschedule,
   generateDueAppointmentReminders,
 } = require("./notificationService");
+const {
+  CONSULTATION_MODES,
+  VIDEO_CALL_STATUSES,
+  isVideoFeatureEnabled,
+  getVideoProviderConfig,
+  generateVideoRoomName,
+  evaluatePktJoinWindow,
+  buildVideoSessionPayload,
+} = require("./videoService");
 
 /* =========================
    ENVIRONMENT CONFIGURATION
@@ -452,6 +462,7 @@ app.get("/api/public/areas", async (req, res) => {
 
 app.get("/api/doctors", async (req, res) => {
   try {
+    const videoEnabled = isVideoFeatureEnabled();
     const result = await pool.query(`
       SELECT
         doctors.id,
@@ -465,7 +476,8 @@ app.get("/api/doctors", async (req, res) => {
         doctors.address,
         doctors.bio,
         doctors.profile_image,
-        doctors.is_verified
+        doctors.is_verified,
+        COALESCE(doctors.supports_video, FALSE) AS supports_video
       FROM doctors
       JOIN users
         ON doctors.user_id = users.id
@@ -477,10 +489,17 @@ app.get("/api/doctors", async (req, res) => {
       ORDER BY doctors.id DESC
     `);
 
+    const doctors = result.rows.map((doc) => ({
+      ...doc,
+      supports_video: Boolean(doc.supports_video),
+      can_book_video: Boolean(videoEnabled && doc.is_verified && doc.supports_video),
+    }));
+
     res.json({
       success: true,
-      count: result.rows.length,
-      doctors: result.rows,
+      video_consultation_enabled: videoEnabled,
+      count: doctors.length,
+      doctors,
     });
   } catch (error) {
     return sendServerError(res, "Failed to get doctors", error);
@@ -494,6 +513,7 @@ app.get("/api/doctors", async (req, res) => {
 app.get("/api/doctors/search", async (req, res) => {
   try {
     const { area, specialization, name } = req.query;
+    const videoEnabled = isVideoFeatureEnabled();
 
     let query = `
       SELECT
@@ -508,7 +528,8 @@ app.get("/api/doctors/search", async (req, res) => {
         doctors.address,
         doctors.bio,
         doctors.profile_image,
-        doctors.is_verified
+        doctors.is_verified,
+        COALESCE(doctors.supports_video, FALSE) AS supports_video
       FROM doctors
       JOIN users
         ON doctors.user_id = users.id
@@ -540,10 +561,17 @@ app.get("/api/doctors/search", async (req, res) => {
 
     const result = await pool.query(query, values);
 
+    const doctors = result.rows.map((doc) => ({
+      ...doc,
+      supports_video: Boolean(doc.supports_video),
+      can_book_video: Boolean(videoEnabled && doc.is_verified && doc.supports_video),
+    }));
+
     res.json({
       success: true,
-      count: result.rows.length,
-      doctors: result.rows,
+      video_consultation_enabled: videoEnabled,
+      count: doctors.length,
+      doctors,
     });
   } catch (error) {
     return sendServerError(res, "Failed to search doctors", error);
@@ -557,6 +585,7 @@ app.get("/api/doctors/search", async (req, res) => {
 app.get("/api/doctors/:id", async (req, res) => {
   try {
     const doctorId = req.params.id;
+    const videoEnabled = isVideoFeatureEnabled();
 
     const result = await pool.query(
       `
@@ -572,7 +601,8 @@ app.get("/api/doctors/:id", async (req, res) => {
         doctors.address,
         doctors.bio,
         doctors.profile_image,
-        doctors.is_verified
+        doctors.is_verified,
+        COALESCE(doctors.supports_video, FALSE) AS supports_video
       FROM doctors
       JOIN users
         ON doctors.user_id = users.id
@@ -593,9 +623,16 @@ app.get("/api/doctors/:id", async (req, res) => {
       });
     }
 
+    const doc = result.rows[0];
+
     res.json({
       success: true,
-      doctor: result.rows[0],
+      video_consultation_enabled: videoEnabled,
+      doctor: {
+        ...doc,
+        supports_video: Boolean(doc.supports_video),
+        can_book_video: Boolean(videoEnabled && doc.is_verified && doc.supports_video),
+      },
     });
   } catch (error) {
     return sendServerError(res, "Failed to get doctor", error);
@@ -1204,7 +1241,30 @@ app.post(
         appointment_date,
         appointment_time,
         reason,
+        consultation_mode,
       } = req.body;
+
+      const requestedMode =
+        consultation_mode === undefined || consultation_mode === null || consultation_mode === ""
+          ? CONSULTATION_MODES.IN_PERSON
+          : String(consultation_mode).trim();
+
+      if (
+        requestedMode !== CONSULTATION_MODES.IN_PERSON &&
+        requestedMode !== CONSULTATION_MODES.ONLINE_VIDEO
+      ) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid consultation mode. Choose 'in_person' or 'online_video'.",
+        });
+      }
+
+      if (requestedMode === CONSULTATION_MODES.ONLINE_VIDEO && !isVideoFeatureEnabled()) {
+        return res.status(403).json({
+          success: false,
+          message: "Online video consultations are currently disabled.",
+        });
+      }
 
       if (
         !doctor_id ||
@@ -1258,7 +1318,7 @@ app.post(
 
       // Verify doctor.
       const doctorResult = await client.query(
-        `SELECT id
+        `SELECT id, is_verified, COALESCE(supports_video, FALSE) AS supports_video
          FROM doctors
          WHERE id = $1
            AND is_verified = TRUE`,
@@ -1271,6 +1331,17 @@ app.post(
         return res.status(404).json({
           success: false,
           message: "Verified doctor not found.",
+        });
+      }
+
+      if (
+        requestedMode === CONSULTATION_MODES.ONLINE_VIDEO &&
+        !doctorResult.rows[0].supports_video
+      ) {
+        await client.query("ROLLBACK");
+        return res.status(400).json({
+          success: false,
+          message: "This doctor is not currently accepting Online Video Consultations.",
         });
       }
 
@@ -1289,8 +1360,9 @@ app.post(
       }
 
       const assignedToken = slotReservation.assignedToken;
+      const videoConfig = getVideoProviderConfig();
 
-      // Create appointment with token and queue status 'booked'.
+      // Create appointment with token, consultation_mode, and queue status 'booked'.
       const result = await client.query(
         `INSERT INTO appointments (
            patient_id,
@@ -1300,14 +1372,18 @@ app.post(
            status,
            reason,
            token_number,
-           queue_status
+           queue_status,
+           consultation_mode,
+           video_provider,
+           video_call_status
          )
-         VALUES ($1, $2, $3::date, $4::time, 'pending', $5, $6, 'booked')
+         VALUES ($1, $2, $3::date, $4::time, 'pending', $5, $6, 'booked', $7, $8, 'not_started')
          RETURNING id, patient_id, doctor_id,
                    TO_CHAR(appointment_date, 'YYYY-MM-DD') AS appointment_date,
                    appointment_time,
                    (appointment_date = CURRENT_DATE) AS is_today,
-                   status, reason, token_number, queue_status, created_at`,
+                   status, reason, token_number, queue_status,
+                   consultation_mode, video_provider, video_call_status, created_at`,
         [
           patientId,
           doctorId,
@@ -1315,8 +1391,18 @@ app.post(
           appointment_time,
           reason || null,
           assignedToken,
+          requestedMode,
+          videoConfig.provider,
         ]
       );
+
+      if (requestedMode === CONSULTATION_MODES.ONLINE_VIDEO) {
+        const roomName = generateVideoRoomName(result.rows[0].id);
+        await client.query(
+          `UPDATE appointments SET video_room_name = $1 WHERE id = $2`,
+          [roomName, result.rows[0].id]
+        );
+      }
 
       await client.query("COMMIT");
 
@@ -1386,6 +1472,11 @@ app.get(
           appointments.token_number,
           appointments.queue_status,
           appointments.check_in_time,
+          COALESCE(appointments.consultation_mode, 'in_person') AS consultation_mode,
+          COALESCE(appointments.video_provider, 'jitsi_public') AS video_provider,
+          COALESCE(appointments.video_call_status, 'not_started') AS video_call_status,
+          appointments.video_started_at,
+          appointments.video_ended_at,
           appointments.created_at,
           COALESCE(ddq.is_clinic_open, FALSE) AS is_clinic_open,
           ddq.current_serving_token,
@@ -1426,6 +1517,7 @@ app.get(
 
       res.json({
         success: true,
+        video_feature_enabled: isVideoFeatureEnabled(),
         appointments: result.rows,
       });
     } catch (error) {
@@ -1596,6 +1688,11 @@ app.get(
           appointments.token_number,
           appointments.check_in_time,
           appointments.reason,
+          COALESCE(appointments.consultation_mode, 'in_person') AS consultation_mode,
+          COALESCE(appointments.video_provider, 'jitsi_public') AS video_provider,
+          COALESCE(appointments.video_call_status, 'not_started') AS video_call_status,
+          appointments.video_started_at,
+          appointments.video_ended_at,
           appointments.created_at
         FROM appointments
         LEFT JOIN patients
@@ -1612,6 +1709,7 @@ app.get(
 
       res.json({
         success: true,
+        video_feature_enabled: isVideoFeatureEnabled(),
         appointments: result.rows,
       });
     } catch (error) {
@@ -1708,7 +1806,7 @@ app.patch(
         }
       }
 
-      // Update only this doctor's appointment
+      // Update only this doctor's appointment (never return video_room_name here)
       const result = await pool.query(
         `
         UPDATE appointments
@@ -1717,12 +1815,40 @@ app.patch(
               WHEN $1::varchar = 'completed' THEN 'completed'
               WHEN $1::varchar = 'cancelled' THEN 'cancelled'
               ELSE queue_status
+            END,
+            video_room_name = CASE
+              WHEN $1::varchar = 'confirmed'
+               AND COALESCE(consultation_mode, 'in_person') = 'online_video'
+               AND video_room_name IS NULL
+              THEN $4
+              ELSE video_room_name
+            END,
+            video_call_status = CASE
+              WHEN COALESCE(consultation_mode, 'in_person') = 'online_video'
+               AND $1::varchar IN ('completed', 'cancelled')
+               AND COALESCE(video_call_status, 'not_started') <> 'ended'
+              THEN 'ended'
+              ELSE COALESCE(video_call_status, 'not_started')
+            END,
+            video_ended_at = CASE
+              WHEN COALESCE(consultation_mode, 'in_person') = 'online_video'
+               AND $1::varchar = 'completed'
+               AND video_ended_at IS NULL
+              THEN NOW()
+              ELSE video_ended_at
             END
         WHERE id = $2
           AND doctor_id = $3
-        RETURNING *
+        RETURNING id, patient_id, doctor_id,
+                  TO_CHAR(appointment_date, 'YYYY-MM-DD') AS appointment_date,
+                  appointment_time, status, queue_status, token_number,
+                  check_in_time, reason,
+                  COALESCE(consultation_mode, 'in_person') AS consultation_mode,
+                  COALESCE(video_provider, 'jitsi_public') AS video_provider,
+                  COALESCE(video_call_status, 'not_started') AS video_call_status,
+                  video_started_at, video_ended_at, created_at
         `,
-        [status, appointmentId, doctorId]
+        [status, appointmentId, doctorId, generateVideoRoomName(appointmentId)]
       );
 
       if (result.rows.length === 0) {
@@ -2670,6 +2796,7 @@ app.get(
 
       res.json({
         success: true,
+        video_feature_enabled: isVideoFeatureEnabled(),
         appointments: result.rows,
       });
     } catch (error) {
@@ -4099,7 +4226,9 @@ app.get("/api/doctor/queue/today", authenticateToken, async (req, res) => {
          appointments.queue_status,
          appointments.token_number,
          appointments.check_in_time,
-         appointments.reason
+         appointments.reason,
+         COALESCE(appointments.consultation_mode, 'in_person') AS consultation_mode,
+         COALESCE(appointments.video_call_status, 'not_started') AS video_call_status
        FROM appointments
        LEFT JOIN patients ON appointments.patient_id = patients.id
        LEFT JOIN users ON patients.user_id = users.id
@@ -4282,7 +4411,9 @@ app.patch("/api/doctor/queue/call-next", authenticateToken, async (req, res) => 
          appointments.queue_status,
          appointments.token_number,
          appointments.check_in_time,
-         appointments.reason
+         appointments.reason,
+         COALESCE(appointments.consultation_mode, 'in_person') AS consultation_mode,
+         COALESCE(appointments.video_call_status, 'not_started') AS video_call_status
        FROM appointments
        LEFT JOIN patients ON appointments.patient_id = patients.id
        LEFT JOIN users ON patients.user_id = users.id
@@ -5150,6 +5281,7 @@ function validateDoctorProfileInput(body = {}) {
     address,
     bio,
     profile_image,
+    supports_video,
   } = body;
 
   if (typeof name !== "string" || name.trim().length < 2 || name.trim().length > 100) {
@@ -5215,6 +5347,14 @@ function validateDoctorProfileInput(body = {}) {
     cleanProfileImage = rawImg;
   }
 
+  let parsedSupportsVideo = null;
+  if (supports_video !== undefined) {
+    if (typeof supports_video !== "boolean") {
+      return { ok: false, message: "Video availability setting must be true or false." };
+    }
+    parsedSupportsVideo = supports_video;
+  }
+
   return {
     ok: true,
     data: {
@@ -5228,6 +5368,7 @@ function validateDoctorProfileInput(body = {}) {
       address: cleanAddress,
       bio: cleanBio,
       profile_image: cleanProfileImage,
+      supports_video: parsedSupportsVideo,
     },
   };
 }
@@ -5253,6 +5394,7 @@ async function fetchDoctorProfileByUserId(db, userId) {
        d.bio,
        d.profile_image,
        d.is_verified,
+       COALESCE(d.supports_video, FALSE) AS supports_video,
        d.created_at
      FROM public.doctors d
      JOIN public.users u ON d.user_id = u.id
@@ -5262,7 +5404,13 @@ async function fetchDoctorProfileByUserId(db, userId) {
      LIMIT 1`,
     [userId]
   );
-  return res.rows[0] || null;
+  const row = res.rows[0];
+  if (!row) return null;
+  return {
+    ...row,
+    supports_video: Boolean(row.supports_video),
+    video_feature_enabled: isVideoFeatureEnabled(),
+  };
 }
 
 app.get("/api/doctor/profile", authenticateToken, ensureDoctorRole, async (req, res) => {
@@ -5301,7 +5449,7 @@ app.put("/api/doctor/profile", authenticateToken, ensureDoctorRole, async (req, 
     await client.query("BEGIN");
 
     const existingDocRes = await client.query(
-      `SELECT doc.id, doc.user_id
+      `SELECT doc.id, doc.user_id, doc.is_verified
        FROM public.doctors doc
        JOIN public.users u ON doc.user_id = u.id
        WHERE doc.user_id = $1 AND u.role = 'doctor'
@@ -5315,6 +5463,23 @@ app.put("/api/doctor/profile", authenticateToken, ensureDoctorRole, async (req, 
         success: false,
         message: "Doctor profile not found.",
       });
+    }
+
+    if (d.supports_video === true) {
+      if (!isVideoFeatureEnabled()) {
+        await client.query("ROLLBACK");
+        return res.status(403).json({
+          success: false,
+          message: "Online Video Consultations are currently disabled on this deployment.",
+        });
+      }
+      if (!existingDocRes.rows[0].is_verified) {
+        await client.query("ROLLBACK");
+        return res.status(403).json({
+          success: false,
+          message: "Only PMDC-verified doctors can enable Online Video Consultations.",
+        });
+      }
     }
 
     const specCheck = await client.query(
@@ -5360,8 +5525,9 @@ app.put("/api/doctor/profile", authenticateToken, ensureDoctorRole, async (req, 
            clinic_name = $6,
            address = $7,
            bio = $8,
-           profile_image = $9
-       WHERE user_id = $10`,
+           profile_image = $9,
+           supports_video = COALESCE($10, supports_video)
+       WHERE user_id = $11`,
       [
         d.specialization_id,
         d.area_id,
@@ -5372,6 +5538,7 @@ app.put("/api/doctor/profile", authenticateToken, ensureDoctorRole, async (req, 
         d.address,
         d.bio,
         d.profile_image,
+        d.supports_video,
         req.user.id,
       ]
     );
@@ -5423,6 +5590,395 @@ app.patch("/api/doctor/password", authenticateToken, ensureDoctorRole, (req, res
     notFoundMessage: "Doctor account not found.",
   })
 );
+
+/* =========================
+   EMBEDDED VIDEO CONSULTATION ROUTES
+========================= */
+
+async function loadVideoAppointmentForActor(db, appointmentId, user) {
+  const res = await db.query(
+    `SELECT
+       a.id,
+       a.patient_id,
+       a.doctor_id,
+       TO_CHAR(a.appointment_date, 'YYYY-MM-DD') AS appointment_date,
+       TO_CHAR(a.appointment_time, 'HH24:MI:SS') AS appointment_time,
+       (a.appointment_date > (CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Karachi')::date) AS is_future,
+       a.status,
+       a.queue_status,
+       a.token_number,
+       a.reason,
+       COALESCE(a.consultation_mode, 'in_person') AS consultation_mode,
+       COALESCE(a.video_provider, 'jitsi_public') AS video_provider,
+       a.video_room_name,
+       COALESCE(a.video_call_status, 'not_started') AS video_call_status,
+       a.video_started_at,
+       a.video_ended_at,
+       d.user_id AS doctor_user_id,
+       du.name AS doctor_name,
+       d.clinic_name,
+       s.name AS specialization,
+       p.user_id AS patient_user_id,
+       pu.name AS patient_name
+     FROM public.appointments a
+     JOIN public.doctors d ON a.doctor_id = d.id
+     JOIN public.users du ON d.user_id = du.id
+     LEFT JOIN public.specializations s ON d.specialization_id = s.id
+     LEFT JOIN public.patients p ON a.patient_id = p.id
+     LEFT JOIN public.users pu ON p.user_id = pu.id
+     WHERE a.id = $1
+     LIMIT 1`,
+    [appointmentId]
+  );
+
+  if (res.rows.length === 0) {
+    return { ok: false, status: 404, message: "Appointment not found." };
+  }
+
+  const appt = res.rows[0];
+  const isOwner =
+    (user.role === "patient" && appt.patient_id !== null && appt.patient_user_id === user.id) ||
+    (user.role === "doctor" && appt.doctor_user_id === user.id);
+
+  if (!isOwner) {
+    return {
+      ok: false,
+      status: 403,
+      message: "You do not have permission to access this video consultation.",
+    };
+  }
+
+  return { ok: true, appointment: appt };
+}
+
+function validateEligibleVideoAppointment(appt) {
+  if (appt.consultation_mode !== CONSULTATION_MODES.ONLINE_VIDEO) {
+    return {
+      ok: false,
+      status: 400,
+      code: "NOT_VIDEO_APPOINTMENT",
+      message: "This appointment is an In-Person clinic visit and does not have a video room.",
+    };
+  }
+
+  if (appt.status === "pending") {
+    return {
+      ok: false,
+      status: 403,
+      code: "APPOINTMENT_PENDING",
+      message: "Video consultation will unlock after the doctor confirms this appointment.",
+    };
+  }
+
+  if (appt.status === "cancelled") {
+    return {
+      ok: false,
+      status: 403,
+      code: "APPOINTMENT_CANCELLED",
+      message: "Cancelled appointments cannot join a video consultation.",
+    };
+  }
+
+  if (appt.status === "completed" || appt.video_call_status === VIDEO_CALL_STATUSES.ENDED) {
+    return {
+      ok: false,
+      status: 403,
+      code: "CONSULTATION_ENDED",
+      message: "This video consultation has already ended.",
+    };
+  }
+
+  if (appt.status !== "confirmed") {
+    return {
+      ok: false,
+      status: 403,
+      code: "APPOINTMENT_NOT_CONFIRMED",
+      message: "Only confirmed Online Video appointments can join a call.",
+    };
+  }
+
+  const windowCheck = evaluatePktJoinWindow(appt.appointment_date, appt.appointment_time, {
+    videoCallStatus: appt.video_call_status,
+  });
+
+  if (!windowCheck.allowed) {
+    return {
+      ok: false,
+      status: 403,
+      code: windowCheck.code,
+      message: windowCheck.message,
+      joinWindow: {
+        windowStartPkt: windowCheck.windowStartPkt,
+        windowEndPkt: windowCheck.windowEndPkt,
+        minutesUntilOpen: windowCheck.minutesUntilOpen || 0,
+      },
+    };
+  }
+
+  return {
+    ok: true,
+    joinWindow: {
+      windowStartPkt: windowCheck.windowStartPkt,
+      windowEndPkt: windowCheck.windowEndPkt,
+    },
+  };
+}
+
+async function ensureRoomNameForAppointment(db, appt) {
+  if (appt.video_room_name) {
+    return appt.video_room_name;
+  }
+  const generated = generateVideoRoomName(appt.id);
+  const res = await db.query(
+    `UPDATE public.appointments
+     SET video_room_name = COALESCE(video_room_name, $1)
+     WHERE id = $2
+     RETURNING video_room_name`,
+    [generated, appt.id]
+  );
+  return res.rows[0]?.video_room_name || generated;
+}
+
+app.get("/api/appointments/:id/video-session", authenticateToken, async (req, res) => {
+  try {
+    if (req.user.role !== "patient" && req.user.role !== "doctor") {
+      return res.status(403).json({
+        success: false,
+        message: "Only the assigned doctor or patient can access video consultation rooms.",
+      });
+    }
+
+    if (!isVideoFeatureEnabled()) {
+      return res.status(503).json({
+        success: false,
+        code: "VIDEO_FEATURE_DISABLED",
+        message: "Online video consultations are currently disabled on this deployment.",
+      });
+    }
+
+    const appointmentId = Number(req.params.id);
+    if (!Number.isInteger(appointmentId) || appointmentId <= 0) {
+      return res.status(400).json({
+        success: false,
+        message: "Invalid appointment ID.",
+      });
+    }
+
+    const loaded = await loadVideoAppointmentForActor(pool, appointmentId, req.user);
+    if (!loaded.ok) {
+      return res.status(loaded.status).json({
+        success: false,
+        message: loaded.message,
+      });
+    }
+
+    const appt = loaded.appointment;
+    const eligible = validateEligibleVideoAppointment(appt);
+    if (!eligible.ok) {
+      return res.status(eligible.status).json({
+        success: false,
+        code: eligible.code,
+        message: eligible.message,
+        joinWindow: eligible.joinWindow || null,
+        appointment: {
+          id: appt.id,
+          appointment_date: appt.appointment_date,
+          appointment_time: appt.appointment_time,
+          status: appt.status,
+          consultation_mode: appt.consultation_mode,
+          video_call_status: appt.video_call_status,
+          doctor_name: appt.doctor_name,
+          patient_name: appt.patient_name,
+          specialization: appt.specialization,
+        },
+      });
+    }
+
+    const roomName = await ensureRoomNameForAppointment(pool, appt);
+    const displayName = req.user.role === "doctor" ? appt.doctor_name : appt.patient_name;
+
+    return res.json({
+      success: true,
+      appointment: {
+        id: appt.id,
+        doctor_id: appt.doctor_id,
+        appointment_date: appt.appointment_date,
+        appointment_time: appt.appointment_time,
+        status: appt.status,
+        queue_status: appt.queue_status,
+        token_number: appt.token_number,
+        reason: appt.reason,
+        consultation_mode: appt.consultation_mode,
+        video_call_status: appt.video_call_status,
+        video_started_at: appt.video_started_at,
+        video_ended_at: appt.video_ended_at,
+        doctor_name: appt.doctor_name,
+        clinic_name: appt.clinic_name,
+        specialization: appt.specialization,
+        patient_name: appt.patient_name,
+        can_complete: req.user.role === "doctor",
+        doctor_has_joined: appt.video_call_status === VIDEO_CALL_STATUSES.IN_PROGRESS,
+      },
+      session: buildVideoSessionPayload({
+        roomName,
+        displayName,
+        userRole: req.user.role,
+        providerOverride: appt.video_provider,
+      }),
+      joinWindow: eligible.joinWindow,
+    });
+  } catch (error) {
+    return sendServerError(res, "Failed to load video consultation session.", error);
+  }
+});
+
+app.post("/api/doctor/appointments/:id/video/start", authenticateToken, ensureDoctorRole, async (req, res) => {
+  try {
+    if (!isVideoFeatureEnabled()) {
+      return res.status(503).json({
+        success: false,
+        code: "VIDEO_FEATURE_DISABLED",
+        message: "Online video consultations are currently disabled on this deployment.",
+      });
+    }
+
+    const appointmentId = Number(req.params.id);
+    if (!Number.isInteger(appointmentId) || appointmentId <= 0) {
+      return res.status(400).json({ success: false, message: "Invalid appointment ID." });
+    }
+
+    const loaded = await loadVideoAppointmentForActor(pool, appointmentId, req.user);
+    if (!loaded.ok) {
+      return res.status(loaded.status).json({ success: false, message: loaded.message });
+    }
+
+    const appt = loaded.appointment;
+    const eligible = validateEligibleVideoAppointment(appt);
+    if (!eligible.ok) {
+      return res.status(eligible.status).json({
+        success: false,
+        code: eligible.code,
+        message: eligible.message,
+      });
+    }
+
+    const roomName = await ensureRoomNameForAppointment(pool, appt);
+
+    const updateRes = await pool.query(
+      `UPDATE public.appointments
+       SET video_call_status = 'in_progress',
+           video_started_at = COALESCE(video_started_at, NOW()),
+           queue_status = CASE
+             WHEN queue_status IN ('booked', 'waiting') THEN 'in_consultation'
+             ELSE queue_status
+           END
+       WHERE id = $1 AND doctor_id = $2
+       RETURNING id, status, queue_status,
+                 COALESCE(consultation_mode, 'in_person') AS consultation_mode,
+                 COALESCE(video_provider, 'jitsi_public') AS video_provider,
+                 video_call_status, video_started_at, video_ended_at`,
+      [appointmentId, appt.doctor_id]
+    );
+
+    try {
+      await notifyPatientVideoStarted(pool, appointmentId);
+    } catch (notifError) {
+      console.error("Video started notification error:", notifError.message);
+    }
+
+    return res.json({
+      success: true,
+      message: "Video consultation started. Patient has been notified.",
+      appointment: updateRes.rows[0],
+      session: buildVideoSessionPayload({
+        roomName,
+        displayName: appt.doctor_name,
+        userRole: "doctor",
+        providerOverride: appt.video_provider,
+      }),
+    });
+  } catch (error) {
+    return sendServerError(res, "Failed to start video consultation.", error);
+  }
+});
+
+app.post("/api/doctor/appointments/:id/video/end", authenticateToken, ensureDoctorRole, async (req, res) => {
+  try {
+    if (!isVideoFeatureEnabled()) {
+      return res.status(503).json({
+        success: false,
+        code: "VIDEO_FEATURE_DISABLED",
+        message: "Online video consultations are currently disabled on this deployment.",
+      });
+    }
+
+    const appointmentId = Number(req.params.id);
+    if (!Number.isInteger(appointmentId) || appointmentId <= 0) {
+      return res.status(400).json({ success: false, message: "Invalid appointment ID." });
+    }
+
+    const loaded = await loadVideoAppointmentForActor(pool, appointmentId, req.user);
+    if (!loaded.ok) {
+      return res.status(loaded.status).json({ success: false, message: loaded.message });
+    }
+
+    const appt = loaded.appointment;
+    if (appt.consultation_mode !== CONSULTATION_MODES.ONLINE_VIDEO) {
+      return res.status(400).json({
+        success: false,
+        message: "This is not an Online Video Consultation.",
+      });
+    }
+
+    if (appt.status === "cancelled") {
+      return res.status(400).json({
+        success: false,
+        message: "Cancelled appointments cannot be completed.",
+      });
+    }
+
+    const shouldComplete = req.body?.complete !== false;
+    if (shouldComplete && appt.is_future) {
+      return res.status(400).json({
+        success: false,
+        message: "Cannot mark a future appointment as completed before its appointment date.",
+      });
+    }
+
+    const updateRes = await pool.query(
+      `UPDATE public.appointments
+       SET video_call_status = 'ended',
+           video_ended_at = COALESCE(video_ended_at, NOW()),
+           status = CASE WHEN $2::boolean THEN 'completed' ELSE status END,
+           queue_status = CASE WHEN $2::boolean THEN 'completed' ELSE queue_status END
+       WHERE id = $1 AND doctor_id = $3
+       RETURNING id, status, queue_status,
+                 COALESCE(consultation_mode, 'in_person') AS consultation_mode,
+                 COALESCE(video_provider, 'jitsi_public') AS video_provider,
+                 video_call_status, video_started_at, video_ended_at`,
+      [appointmentId, shouldComplete, appt.doctor_id]
+    );
+
+    if (shouldComplete) {
+      await pool.query(
+        `UPDATE public.doctor_daily_queues
+         SET current_appointment_id = NULL
+         WHERE doctor_id = $1 AND current_appointment_id = $2`,
+        [appt.doctor_id, appointmentId]
+      );
+    }
+
+    return res.json({
+      success: true,
+      message: shouldComplete
+        ? "Video consultation ended and appointment marked completed."
+        : "Video call ended.",
+      appointment: updateRes.rows[0],
+    });
+  } catch (error) {
+    return sendServerError(res, "Failed to end video consultation.", error);
+  }
+});
 
 /* =========================
    START SERVER

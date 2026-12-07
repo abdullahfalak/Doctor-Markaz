@@ -18,6 +18,8 @@ type Doctor = {
   bio: string;
   profile_image: string | null;
   is_verified: boolean;
+  supports_video?: boolean;
+  can_book_video?: boolean;
 };
 
 type Review = {
@@ -391,6 +393,12 @@ export default function DoctorProfilePage() {
                       <span className="inline-flex items-center gap-1 sm:gap-1.5 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 sm:px-3 py-0.5 sm:py-1 text-[11px] sm:text-xs font-bold text-emerald-700 shadow-2xs">
                         <IconShieldCheck className="w-3 h-3 sm:w-3.5 sm:h-3.5 text-emerald-600" />
                         <span>PMDC Verified</span>
+                      </span>
+                    )}
+
+                    {doctor.can_book_video && (
+                      <span className="inline-flex items-center gap-1 sm:gap-1.5 rounded-full bg-indigo-50 border border-indigo-200 px-2.5 sm:px-3 py-0.5 sm:py-1 text-[11px] sm:text-xs font-bold text-indigo-700 shadow-2xs">
+                        <span>📹 Online Video Available</span>
                       </span>
                     )}
                   </div>

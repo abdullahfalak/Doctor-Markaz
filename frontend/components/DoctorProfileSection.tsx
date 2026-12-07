@@ -22,6 +22,8 @@ export type DoctorProfileData = {
   bio: string | null;
   profile_image: string | null;
   is_verified: boolean;
+  supports_video?: boolean;
+  video_feature_enabled?: boolean;
   created_at?: string;
 };
 
@@ -111,6 +113,8 @@ export function DoctorProfileSection({
   const [address, setAddress] = useState("");
   const [bio, setBio] = useState("");
   const [profileImage, setProfileImage] = useState<string | null>(null);
+  const [supportsVideo, setSupportsVideo] = useState(false);
+  const [videoFeatureEnabled, setVideoFeatureEnabled] = useState(false);
 
   const [uploadingImage, setUploadingImage] = useState(false);
   const [uploadError, setUploadError] = useState("");
@@ -184,6 +188,8 @@ export function DoctorProfileSection({
       setAddress(p.address || "");
       setBio(p.bio || "");
       setProfileImage(p.profile_image || null);
+      setSupportsVideo(Boolean(p.supports_video));
+      setVideoFeatureEnabled(Boolean(p.video_feature_enabled));
     } catch {
       setLoadError("Unable to connect to server to load your profile.");
     } finally {
@@ -289,6 +295,7 @@ export function DoctorProfileSection({
           address: address.trim(),
           bio: bio.trim(),
           profile_image: profileImage,
+          supports_video: supportsVideo,
         }),
       });
 
@@ -307,6 +314,8 @@ export function DoctorProfileSection({
       setName(updated.name || "");
       setIsVerified(Boolean(updated.is_verified));
       setProfileImage(updated.profile_image || null);
+      setSupportsVideo(Boolean(updated.supports_video));
+      setVideoFeatureEnabled(Boolean(updated.video_feature_enabled));
       onProfileUpdated(updated.name, data.token);
       setUploadSuccess("");
       setProfileSuccess(data.message || "Doctor profile updated successfully.");
@@ -687,6 +696,73 @@ export function DoctorProfileSection({
                   placeholder="Summarize your medical background, clinical focus, and languages spoken..."
                   className="w-full rounded-xl border border-slate-200 bg-slate-50/50 p-3.5 text-base sm:text-sm text-[#1E293B] outline-none transition focus:border-[#0F766E] focus:bg-white focus:ring-4 focus:ring-teal-500/10 resize-none"
                 />
+              </div>
+
+              {/* Online Video Consultations Availability Toggle */}
+              <div className="sm:col-span-2 rounded-2xl border border-slate-200 bg-slate-50/70 p-4 sm:p-5">
+                <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <label
+                        htmlFor="doc-supports-video"
+                        className="text-sm font-bold text-[#1E293B] cursor-pointer"
+                      >
+                        Accept Online Video Consultations
+                      </label>
+                      <span
+                        className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
+                          supportsVideo
+                            ? "bg-emerald-50 border-emerald-200 text-emerald-700"
+                            : "bg-slate-100 border-slate-200 text-slate-600"
+                        }`}
+                      >
+                        {supportsVideo ? "ON" : "OFF"}
+                      </span>
+                    </div>
+                    <p className="text-xs text-slate-500 mt-1 leading-relaxed">
+                      Allow patients to book Online Video Consultations inside Doctor Markaz alongside regular In-Person clinic visits.
+                    </p>
+                  </div>
+
+                  <button
+                    id="doc-supports-video"
+                    type="button"
+                    role="switch"
+                    aria-checked={supportsVideo}
+                    disabled={!isVerified || (!videoFeatureEnabled && !supportsVideo)}
+                    onClick={() => setSupportsVideo((prev) => !prev)}
+                    className={`relative inline-flex h-8 w-14 shrink-0 items-center rounded-full border transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
+                      supportsVideo
+                        ? "bg-[#0F766E] border-[#0F766E]"
+                        : "bg-slate-200 border-slate-300"
+                    }`}
+                  >
+                    <span className="sr-only">Toggle Accept Online Video Consultations</span>
+                    <span
+                      className={`inline-block h-6 w-6 transform rounded-full bg-white shadow-sm transition ${
+                        supportsVideo ? "translate-x-7" : "translate-x-1"
+                      }`}
+                    />
+                  </button>
+                </div>
+
+                {!isVerified && (
+                  <p className="mt-2.5 text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
+                    Only PMDC-verified doctors can enable Online Video Consultations.
+                  </p>
+                )}
+
+                {isVerified && !videoFeatureEnabled && (
+                  <p className="mt-2.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-xl px-3 py-2">
+                    Online Video Consultations prototype is disabled on this deployment configuration.
+                  </p>
+                )}
+
+                {supportsVideo && videoFeatureEnabled && (
+                  <p className="mt-2.5 text-[11px] font-medium text-amber-900 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 leading-relaxed">
+                    Prototype Notice: Uses free public Jitsi (meet.jit.si) for synthetic testing only — not approved for real patient consultations until JaaS or self-hosted JWT room authentication is enabled.
+                  </p>
+                )}
               </div>
             </div>
 

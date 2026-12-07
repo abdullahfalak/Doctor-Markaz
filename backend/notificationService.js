@@ -9,6 +9,7 @@ const NOTIFICATION_TYPES = {
   APPOINTMENT_CONFIRMED: "appointment_confirmed",
   APPOINTMENT_CANCELLED: "appointment_cancelled",
   APPOINTMENT_RESCHEDULED: "appointment_rescheduled",
+  VIDEO_CALL_STARTED: "video_call_started",
   REMINDER_24H: "reminder_24h",
   REMINDER_1H: "reminder_1h",
   GENERAL: "general",
@@ -103,6 +104,7 @@ async function fetchAppointmentContext(db, appointmentId) {
        a.status,
        a.queue_status,
        a.token_number,
+       COALESCE(a.consultation_mode, 'in_person') AS consultation_mode,
        d.user_id AS doctor_user_id,
        du.name AS doctor_name,
        d.clinic_name,
@@ -119,6 +121,10 @@ async function fetchAppointmentContext(db, appointmentId) {
   return res.rows[0] || null;
 }
 
+function getConsultationModeLabel(mode) {
+  return mode === "online_video" ? "Online Video Consultation" : "In-Person Visit";
+}
+
 async function notifyDoctorOnBooking(db, appointmentId) {
   const ctx = await fetchAppointmentContext(db, appointmentId);
   if (!ctx || !ctx.doctor_user_id) return null;
@@ -126,12 +132,13 @@ async function notifyDoctorOnBooking(db, appointmentId) {
   const dateLabel = formatPktDate(ctx.appointment_date);
   const timeLabel = formatPktTime(ctx.appointment_time);
   const tokenText = ctx.token_number ? ` (Token #${ctx.token_number})` : "";
+  const modeLabel = getConsultationModeLabel(ctx.consultation_mode);
 
   return createNotification(db, {
     userId: ctx.doctor_user_id,
     type: NOTIFICATION_TYPES.APPOINTMENT_BOOKED,
-    title: "New Appointment Request",
-    message: `${ctx.patient_name} booked an appointment for ${dateLabel} at ${timeLabel}${tokenText}.`,
+    title: ctx.consultation_mode === "online_video" ? "New Online Video Appointment Request" : "New Appointment Request",
+    message: `${ctx.patient_name} booked an ${modeLabel} appointment for ${dateLabel} at ${timeLabel}${tokenText}.`,
     appointmentId: ctx.id,
     dedupKey: `appointment_booked:appt:${ctx.id}`,
   });
@@ -163,11 +170,16 @@ async function notifyPatientOnStatusChange(db, appointmentId, newStatus) {
   const tokenText = ctx.token_number ? ` (Token #${ctx.token_number})` : "";
 
   if (newStatus === "confirmed") {
+    const modeLabel = getConsultationModeLabel(ctx.consultation_mode);
+    const modeSuffix =
+      ctx.consultation_mode === "online_video"
+        ? " You can join the Online Video Consultation from your dashboard during your scheduled slot window."
+        : "";
     const created = await createNotification(db, {
       userId: ctx.patient_user_id,
       type: NOTIFICATION_TYPES.APPOINTMENT_CONFIRMED,
-      title: "Appointment Confirmed",
-      message: `${ctx.doctor_name} confirmed your appointment for ${dateLabel} at ${timeLabel}${tokenText}.`,
+      title: ctx.consultation_mode === "online_video" ? "Video Appointment Confirmed" : "Appointment Confirmed",
+      message: `${ctx.doctor_name} confirmed your ${modeLabel} appointment for ${dateLabel} at ${timeLabel}${tokenText}.${modeSuffix}`,
       appointmentId: ctx.id,
       dedupKey: `appointment_confirmed:appt:${ctx.id}:${ctx.appointment_date}:${ctx.appointment_time}`,
     });
@@ -331,12 +343,32 @@ async function generateDueAppointmentReminders(db, { userId = null, appointmentI
   return res.rows;
 }
 
+async function notifyPatientVideoStarted(db, appointmentId) {
+  const ctx = await fetchAppointmentContext(db, appointmentId);
+  if (!ctx || !ctx.patient_user_id || ctx.consultation_mode !== "online_video") {
+    return null;
+  }
+
+  const dateLabel = formatPktDate(ctx.appointment_date);
+  const timeLabel = formatPktTime(ctx.appointment_time);
+
+  return createNotification(db, {
+    userId: ctx.patient_user_id,
+    type: NOTIFICATION_TYPES.VIDEO_CALL_STARTED,
+    title: "Video Consultation Started",
+    message: `${ctx.doctor_name} has started your Online Video Consultation for ${dateLabel} at ${timeLabel}. Open your dashboard to join the video room now.`,
+    appointmentId: ctx.id,
+    dedupKey: `video_call_started:appt:${ctx.id}`,
+  });
+}
+
 module.exports = {
   NOTIFICATION_TYPES,
   createNotification,
   notifyDoctorOnBooking,
   notifyDoctorOnPatientCancel,
   notifyPatientOnStatusChange,
+  notifyPatientVideoStarted,
   notifyOnReschedule,
   generateDueAppointmentReminders,
   formatPktDate,

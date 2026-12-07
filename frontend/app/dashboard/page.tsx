@@ -49,6 +49,11 @@ type Appointment = {
   is_clinic_open?: boolean;
   current_serving_token?: string | number | null;
   patients_ahead?: number;
+  consultation_mode?: string;
+  video_provider?: string;
+  video_call_status?: string;
+  video_started_at?: string | null;
+  video_ended_at?: string | null;
 };
 
 type Review = {
@@ -164,6 +169,7 @@ export default function DashboardPage() {
   const [cancellingId, setCancellingId] = useState<number | null>(null);
   const [checkingInId, setCheckingInId] = useState<number | null>(null);
   const [reviews, setReviews] = useState<Record<number, Review | null>>({});
+  const [videoFeatureEnabled, setVideoFeatureEnabled] = useState(false);
 
   // Tab filter: "upcoming" | "pending" | "completed" | "cancelled" | "all" | "profile"
   const [activeTab, setActiveTab] = useState<"upcoming" | "pending" | "completed" | "cancelled" | "all" | "profile">("upcoming");
@@ -284,6 +290,7 @@ export default function DashboardPage() {
       if (data.success) {
         const appts = data.appointments || [];
         setAppointments(appts);
+        setVideoFeatureEnabled(Boolean(data.video_feature_enabled));
         fetchReviewsForCompleted(token, appts);
       }
     } catch (error) {
@@ -943,6 +950,7 @@ export default function DashboardPage() {
                 checkingInId={checkingInId}
                 onCheckIn={handleCheckIn}
                 onReschedule={(appt) => setRescheduleTarget(appt)}
+                videoFeatureEnabled={videoFeatureEnabled}
               />
             ))}
           </div>
@@ -1033,6 +1041,7 @@ function AppointmentCard({
   checkingInId,
   onCheckIn,
   onReschedule,
+  videoFeatureEnabled,
 }: {
   appointment: Appointment;
   cancellingId: number | null;
@@ -1046,6 +1055,7 @@ function AppointmentCard({
   checkingInId: number | null;
   onCheckIn: (id: number) => void;
   onReschedule: (appt: Appointment) => void;
+  videoFeatureEnabled: boolean;
 }) {
   const canCancel =
     appointment.status === "pending" || appointment.status === "confirmed";
@@ -1057,6 +1067,13 @@ function AppointmentCard({
     appointment.is_today ||
       appointment.appointment_date.split("T")[0] === getTodayString()
   );
+  const isOnlineVideo = appointment.consultation_mode === "online_video";
+  const videoStatus = appointment.video_call_status || "not_started";
+  const canJoinVideo =
+    isOnlineVideo &&
+    videoFeatureEnabled &&
+    appointment.status === "confirmed" &&
+    videoStatus !== "ended";
   const queueBadge = getQueueStatusBadge(appointment.queue_status);
 
   return (
@@ -1078,6 +1095,15 @@ function AppointmentCard({
               <span className="rounded-lg bg-teal-50 border border-teal-200/60 px-2.5 py-0.5 text-xs font-bold text-[#0F766E]">
                 {appointment.specialization}
               </span>
+              {isOnlineVideo ? (
+                <span className="rounded-lg bg-indigo-50 border border-indigo-200 px-2.5 py-0.5 text-xs font-bold text-indigo-700">
+                  📹 Online Video
+                </span>
+              ) : (
+                <span className="rounded-lg bg-slate-100 border border-slate-200 px-2.5 py-0.5 text-xs font-bold text-slate-700">
+                  🏥 In-Person Visit
+                </span>
+              )}
             </div>
 
             <p className="mt-1 flex items-center gap-1.5 text-xs sm:text-sm text-slate-500">
@@ -1144,8 +1170,66 @@ function AppointmentCard({
         </div>
       </div>
 
-      {/* ── Live Queue & Token Section ── */}
-      {appointment.token_number && appointment.status !== "cancelled" && (
+      {/* ── Online Video Consultation Status Card ── */}
+      {isOnlineVideo && appointment.status !== "cancelled" && (
+        <div className="mt-5 rounded-2xl border border-indigo-200/80 bg-gradient-to-r from-indigo-50/70 via-slate-50 to-teal-50/40 p-4 sm:p-5">
+          <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-sm font-bold text-slate-900">
+                  📹 Embedded Video Consultation
+                </span>
+                <span
+                  className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
+                    appointment.status === "completed" || videoStatus === "ended"
+                      ? "bg-emerald-50 border-emerald-200 text-emerald-700"
+                      : videoStatus === "in_progress"
+                      ? "bg-indigo-100 border-indigo-300 text-indigo-800 animate-pulse"
+                      : appointment.status === "confirmed"
+                      ? "bg-amber-50 border-amber-200 text-amber-800"
+                      : "bg-slate-100 border-slate-200 text-slate-600"
+                  }`}
+                >
+                  {appointment.status === "completed" || videoStatus === "ended"
+                    ? "Completed"
+                    : videoStatus === "in_progress"
+                    ? "Doctor In Call"
+                    : appointment.status === "confirmed"
+                    ? "Waiting for Doctor"
+                    : "Pending Confirmation"}
+                </span>
+              </div>
+
+              <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
+                {appointment.status === "pending"
+                  ? "Your Online Video room will unlock once the doctor confirms this appointment."
+                  : appointment.status === "completed" || videoStatus === "ended"
+                  ? "This video consultation has been completed."
+                  : !videoFeatureEnabled
+                  ? "Online video consultations are currently disabled by deployment configuration."
+                  : videoStatus === "in_progress"
+                  ? `${appointment.doctor_name} has joined the consultation room. Click Join Video Call to enter.`
+                  : `Confirmed for ${formatDate(appointment.appointment_date)} at ${formatTime(
+                      appointment.appointment_time
+                    )} PKT. You can open the room during your scheduled slot window while waiting for the doctor.`}
+              </p>
+            </div>
+
+            {canJoinVideo && (
+              <Link
+                href={`/consultation/${appointment.id}`}
+                className="inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 px-4 py-2.5 text-xs sm:text-sm font-bold text-white shadow-xs transition active:scale-95 shrink-0 min-h-[44px]"
+              >
+                <span>📹</span>
+                <span>{videoStatus === "in_progress" ? "Join Video Call" : "Open Video Room"}</span>
+              </Link>
+            )}
+          </div>
+        </div>
+      )}
+
+      {/* ── Live Queue & Token Section (In-Person Clinic Visits) ── */}
+      {!isOnlineVideo && appointment.token_number && appointment.status !== "cancelled" && (
         <div className="mt-5 rounded-2xl border border-teal-200/80 bg-gradient-to-r from-teal-50/70 via-slate-50 to-teal-50/40 p-4 sm:p-5">
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3 pb-3 border-b border-teal-100">
             <div className="flex items-center gap-2">

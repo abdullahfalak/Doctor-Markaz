@@ -11,6 +11,9 @@ type Doctor = {
   specialization: string;
   area: string;
   consultation_fee: string;
+  is_verified?: boolean;
+  supports_video?: boolean;
+  can_book_video?: boolean;
 };
 
 type AlternativeDoctor = {
@@ -86,6 +89,8 @@ export default function BookAppointmentPage() {
   const [date, setDate] = useState("");
   const [time, setTime] = useState("");
   const [reason, setReason] = useState("");
+  const [consultationMode, setConsultationMode] = useState<"in_person" | "online_video">("in_person");
+  const [videoConsultationEnabled, setVideoConsultationEnabled] = useState(false);
 
   const [loadingDoctor, setLoadingDoctor] = useState(true);
   const [loadingAvailability, setLoadingAvailability] = useState(true);
@@ -124,6 +129,10 @@ export default function BookAppointmentPage() {
         }
 
         setDoctor(data.doctor);
+        setVideoConsultationEnabled(Boolean(data.video_consultation_enabled));
+        if (!data.doctor?.can_book_video) {
+          setConsultationMode("in_person");
+        }
       } catch (error) {
         console.error("Doctor fetch error:", error);
         setError("Unable to connect to server");
@@ -494,6 +503,7 @@ export default function BookAppointmentPage() {
           appointment_date: date,
           appointment_time: time,
           reason: reason,
+          consultation_mode: doctor?.can_book_video ? consultationMode : "in_person",
         }),
       });
 
@@ -520,10 +530,14 @@ export default function BookAppointmentPage() {
 
       // Success — show assigned queue token and link
       const tokenNum = data.appointment?.token_number;
+      const bookedMode =
+        data.appointment?.consultation_mode === "online_video"
+          ? "Online Video Consultation"
+          : "In-Person Visit";
       setMessage(
         tokenNum
-          ? `Appointment booked successfully! Your Queue Token is #${tokenNum}. You can track your live queue position on your dashboard.`
-          : "Appointment booked successfully! Your appointment is pending confirmation."
+          ? `${bookedMode} booked successfully! Your Queue Token is #${tokenNum}. You can track your appointment status on your dashboard.`
+          : `${bookedMode} booked successfully! Your appointment is pending confirmation.`
       );
 
       setDate("");
@@ -677,6 +691,74 @@ export default function BookAppointmentPage() {
 
           {/* Form */}
           <form onSubmit={handleBooking} className="space-y-5 sm:space-y-6">
+            {/* Consultation Mode */}
+            <div>
+              <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-2">
+                Consultation Mode
+              </label>
+
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                <button
+                  type="button"
+                  onClick={() => setConsultationMode("in_person")}
+                  className={`text-left rounded-2xl border p-4 transition cursor-pointer ${
+                    consultationMode === "in_person"
+                      ? "border-[#0F766E] bg-teal-50/60 ring-2 ring-[#0F766E]/20"
+                      : "border-slate-200 bg-white hover:border-slate-300"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-bold text-[#1E293B]">🏥 In-Person Visit</span>
+                    <span className="rounded-full bg-teal-100 text-[#0F766E] px-2 py-0.5 text-[10px] font-bold">
+                      Default
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500 mt-1">
+                    Visit the clinic in person with live queue token tracking.
+                  </p>
+                </button>
+
+                <button
+                  type="button"
+                  disabled={!doctor?.can_book_video}
+                  onClick={() => doctor?.can_book_video && setConsultationMode("online_video")}
+                  className={`text-left rounded-2xl border p-4 transition ${
+                    !doctor?.can_book_video
+                      ? "border-slate-200 bg-slate-50 opacity-60 cursor-not-allowed"
+                      : consultationMode === "online_video"
+                      ? "border-indigo-600 bg-indigo-50/70 ring-2 ring-indigo-500/20 cursor-pointer"
+                      : "border-slate-200 bg-white hover:border-indigo-300 cursor-pointer"
+                  }`}
+                >
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-sm font-bold text-[#1E293B]">📹 Online Video</span>
+                    <span
+                      className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                        doctor?.can_book_video
+                          ? "bg-indigo-100 text-indigo-700"
+                          : "bg-slate-200 text-slate-600"
+                      }`}
+                    >
+                      {doctor?.can_book_video ? "Available" : "Unavailable"}
+                    </span>
+                  </div>
+                  <p className="text-xs text-slate-500 mt-1">
+                    {doctor?.can_book_video
+                      ? "Consult with the doctor via embedded video inside Doctor Markaz."
+                      : !videoConsultationEnabled
+                      ? "Online video prototype is disabled on this deployment."
+                      : "This doctor is currently accepting In-Person clinic visits only."}
+                  </p>
+                </button>
+              </div>
+
+              {consultationMode === "online_video" && doctor?.can_book_video && (
+                <div className="mt-2.5 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 leading-relaxed">
+                  <strong>Prototype Notice:</strong> Online video calls use public Jitsi (meet.jit.si) for testing only and are not approved for real patient consultations. Your chosen slot is reserved to prevent double-booking.
+                </div>
+              )}
+            </div>
+
             {/* Date */}
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-2">

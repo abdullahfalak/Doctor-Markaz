@@ -23,6 +23,10 @@ type Appointment = {
   patient_phone: string;
   is_today?: boolean;
   is_future?: boolean;
+  consultation_mode?: string;
+  video_call_status?: string;
+  video_started_at?: string | null;
+  video_ended_at?: string | null;
 };
 
 type QueueSession = {
@@ -202,6 +206,8 @@ export default function DoctorDashboard() {
   // Auth readiness & Reschedule modal state
   const [isDoctorAuthed, setIsDoctorAuthed] = useState(false);
   const [rescheduleTarget, setRescheduleTarget] = useState<Appointment | null>(null);
+  const [videoFeatureEnabled, setVideoFeatureEnabled] = useState(false);
+  const [completingVideoId, setCompletingVideoId] = useState<number | null>(null);
 
   // Role-scoped Doctor Notifications
   const {
@@ -524,6 +530,7 @@ export default function DoctorDashboard() {
       }
 
       setAppointments(data.appointments || []);
+      setVideoFeatureEnabled(Boolean(data.video_feature_enabled));
     } catch (err) {
       console.error("Fetch appointments error:", err);
       setError("Unable to connect to server.");
@@ -695,6 +702,48 @@ export default function DoctorDashboard() {
     } catch (err) {
       console.error("Update appointment error:", err);
       alert("Unable to connect to server.");
+    }
+  };
+
+  const completeVideoConsultation = async (appointmentId: number) => {
+    const token = localStorage.getItem("doctorMarkazToken");
+    if (!token) {
+      handleUnauthorized();
+      return;
+    }
+
+    try {
+      setCompletingVideoId(appointmentId);
+      const response = await fetch(
+        `${API_URL}/api/doctor/appointments/${appointmentId}/video/end`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ complete: true }),
+        }
+      );
+
+      if (response.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+
+      const data = await response.json();
+      if (!response.ok || !data.success) {
+        alert(data.message || "Failed to complete video consultation.");
+        return;
+      }
+
+      await fetchAppointments(token);
+      await fetchTodayQueue(token);
+    } catch (err) {
+      console.error("Complete video consultation error:", err);
+      alert("Unable to connect to server.");
+    } finally {
+      setCompletingVideoId(null);
     }
   };
 
@@ -1380,6 +1429,15 @@ export default function DoctorDashboard() {
                               <span className={`rounded-md border px-2 py-0.5 text-xs font-bold ${badge.badgeClass}`}>
                                 {badge.label}
                               </span>
+                              {appt.consultation_mode === "online_video" ? (
+                                <span className="rounded-md border border-indigo-200 bg-indigo-50 px-2 py-0.5 text-[11px] font-bold text-indigo-700">
+                                  📹 Video
+                                </span>
+                              ) : (
+                                <span className="rounded-md border border-slate-200 bg-slate-100 px-2 py-0.5 text-[11px] font-bold text-slate-600">
+                                  🏥 Clinic
+                                </span>
+                              )}
                             </div>
                             <div className="flex items-center gap-2 text-xs text-slate-500 mt-0.5">
                               <span>🕒 {formatTime(appt.appointment_time)}</span>
@@ -1539,6 +1597,15 @@ export default function DoctorDashboard() {
                                 Scheduled Today
                               </span>
                             )}
+                            {appointment.consultation_mode === "online_video" ? (
+                              <span className="rounded-full bg-indigo-50 text-indigo-700 border border-indigo-200 px-2.5 py-0.5 text-[11px] font-bold">
+                                📹 Online Video
+                              </span>
+                            ) : (
+                              <span className="rounded-full bg-slate-100 text-slate-700 border border-slate-200 px-2.5 py-0.5 text-[11px] font-bold">
+                                🏥 In-Person Visit
+                              </span>
+                            )}
                           </div>
 
                           <div className="flex flex-wrap items-center gap-y-1 gap-x-4 text-xs text-slate-500 mt-1.5">
@@ -1604,19 +1671,51 @@ export default function DoctorDashboard() {
 
                         {/* Confirmed Actions */}
                         {appointment.status === "confirmed" && (
-                          isFuture ? (
-                            <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3.5 py-2 text-xs font-bold text-emerald-800">
-                              ✓ Confirmed for {formatDate(appointment.appointment_date)}
-                            </div>
-                          ) : (
-                            <button
-                              onClick={() => updateAppointmentStatus(appointment.id, "completed")}
-                              className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white px-4 py-2 text-xs font-bold shadow-2xs transition cursor-pointer"
-                            >
-                              <IconCheckCircle className="w-4 h-4" />
-                              <span>Mark as Completed</span>
-                            </button>
-                          )
+                          <>
+                            {appointment.consultation_mode === "online_video" &&
+                              videoFeatureEnabled &&
+                              appointment.video_call_status !== "ended" && (
+                                <Link
+                                  href={`/consultation/${appointment.id}`}
+                                  className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 text-xs font-bold shadow-2xs transition cursor-pointer"
+                                >
+                                  <span>📹</span>
+                                  <span>
+                                    {appointment.video_call_status === "in_progress"
+                                      ? "Join Video Call"
+                                      : "Start Video Call"}
+                                  </span>
+                                </Link>
+                              )}
+
+                            {isFuture ? (
+                              <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3.5 py-2 text-xs font-bold text-emerald-800">
+                                ✓ Confirmed for {formatDate(appointment.appointment_date)}
+                              </div>
+                            ) : appointment.consultation_mode === "online_video" ? (
+                              <button
+                                type="button"
+                                onClick={() => completeVideoConsultation(appointment.id)}
+                                disabled={completingVideoId === appointment.id}
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white px-4 py-2 text-xs font-bold shadow-2xs transition cursor-pointer disabled:opacity-55"
+                              >
+                                <IconCheckCircle className="w-4 h-4" />
+                                <span>
+                                  {completingVideoId === appointment.id
+                                    ? "Completing..."
+                                    : "Complete Video Consultation"}
+                                </span>
+                              </button>
+                            ) : (
+                              <button
+                                onClick={() => updateAppointmentStatus(appointment.id, "completed")}
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white px-4 py-2 text-xs font-bold shadow-2xs transition cursor-pointer"
+                              >
+                                <IconCheckCircle className="w-4 h-4" />
+                                <span>Mark as Completed</span>
+                              </button>
+                            )}
+                          </>
                         )}
 
                         {/* Completed Pill */}
