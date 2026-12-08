@@ -88,13 +88,19 @@ function LoginForm() {
   const handleLogin = async (e: React.FormEvent) => {
     e.preventDefault();
     setError("");
+    const trimmedPhone = phone.trim();
+    if (!trimmedPhone || !password) {
+      setError("Phone number and password are required.");
+      return;
+    }
+
     setLoading(true);
 
     try {
       const response = await fetch(`${API_URL}/api/auth/login`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ phone, password }),
+        body: JSON.stringify({ phone: trimmedPhone, password }),
       });
 
       const data = await response.json();

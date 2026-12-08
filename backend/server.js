@@ -31,6 +31,12 @@ const {
   evaluatePktJoinWindow,
   buildVideoSessionPayload,
 } = require("./videoService");
+const {
+  validateRegistrationInput,
+  validateLoginInput,
+  validatePatientProfileInput,
+  validateAreaName,
+} = require("./validation");
 
 /* =========================
    ENVIRONMENT CONFIGURATION
@@ -918,38 +924,41 @@ app.get(
 
 app.post("/api/auth/register", async (req, res) => {
   try {
-    const {
-      name,
-      email,
-      phone,
-      password,
-    } = req.body;
-
-    if (!name || !phone || !password) {
+    const validated = validateRegistrationInput(req.body || {});
+    if (!validated.ok) {
       return res.status(400).json({
         success: false,
-        message: "Name, phone and password are required",
+        message: validated.message,
       });
     }
 
     const existingUser = await pool.query(
       `
-      SELECT id
+      SELECT id, phone, email
       FROM users
-      WHERE phone = $1
-         OR ($2::text IS NOT NULL AND email::text = $2::text)
+      WHERE phone = ANY($1::text[])
+         OR ($2::text IS NOT NULL AND email IS NOT NULL AND LOWER(email::text) = LOWER($2::text))
+      LIMIT 1
       `,
-      [phone, email || null]
+      [validated.phoneCandidates, validated.email]
     );
 
     if (existingUser.rows.length > 0) {
-      return res.status(400).json({
+      const existing = existingUser.rows[0];
+      const emailConflict =
+        validated.email &&
+        existing.email &&
+        String(existing.email).toLowerCase() === validated.email.toLowerCase();
+
+      return res.status(409).json({
         success: false,
-        message: "User with this phone or email already exists",
+        message: emailConflict
+          ? "An account with this email address already exists."
+          : "An account with this phone number already exists.",
       });
     }
 
-    const hashedPassword = await bcrypt.hash(password, 10);
+    const hashedPassword = await bcrypt.hash(validated.password, 10);
 
     const result = await pool.query(
       `
@@ -960,9 +969,9 @@ app.post("/api/auth/register", async (req, res) => {
       RETURNING id, name, email, phone, role
       `,
       [
-        name,
-        email || null,
-        phone,
+        validated.name,
+        validated.email,
+        validated.phone,
         hashedPassword,
       ]
     );
@@ -997,6 +1006,15 @@ app.post("/api/auth/register", async (req, res) => {
       user,
     });
   } catch (error) {
+    if (error && error.code === "23505") {
+      const detail = String(error.constraint || error.detail || "").toLowerCase();
+      return res.status(409).json({
+        success: false,
+        message: detail.includes("email")
+          ? "An account with this email address already exists."
+          : "An account with this phone number already exists.",
+      });
+    }
     return sendServerError(res, "Registration failed", error);
   }
 });
@@ -1007,15 +1025,11 @@ app.post("/api/auth/register", async (req, res) => {
 
 app.post("/api/auth/login", async (req, res) => {
   try {
-    const {
-      phone,
-      password,
-    } = req.body;
-
-    if (!phone || !password) {
+    const validated = validateLoginInput(req.body || {});
+    if (!validated.ok) {
       return res.status(400).json({
         success: false,
-        message: "Phone and password are required",
+        message: validated.message,
       });
     }
 
@@ -1029,9 +1043,9 @@ app.post("/api/auth/login", async (req, res) => {
         password,
         role
       FROM users
-      WHERE phone = $1
+      WHERE phone = ANY($1::text[])
       `,
-      [phone]
+      [validated.lookupCandidates]
     );
 
     if (result.rows.length === 0) {
@@ -1041,10 +1055,14 @@ app.post("/api/auth/login", async (req, res) => {
       });
     }
 
-    const user = result.rows[0];
+    // Prefer exact raw match first to preserve compatibility with any legacy stored phone format.
+    const user =
+      result.rows.find((row) => row.phone === validated.rawPhone) ||
+      result.rows.find((row) => row.phone === validated.compactPhone) ||
+      result.rows[0];
 
     const passwordMatch = await bcrypt.compare(
-      password,
+      validated.password,
       user.password
     );
 
@@ -3114,22 +3132,30 @@ app.post(
   authenticateAdmin,
   async (req, res) => {
     try {
-      const { name } = req.body;
-
-      if (!name || !name.trim()) {
+      const validated = validateAreaName(req.body?.name);
+      if (!validated.ok) {
         return res.status(400).json({
           success: false,
-          message: "Area name is required.",
+          message: validated.message,
         });
       }
 
-      const trimmed = name.trim();
+      const dupCheck = await pool.query(
+        `SELECT id FROM areas WHERE LOWER(name) = LOWER($1) LIMIT 1`,
+        [validated.name]
+      );
+      if (dupCheck.rows.length > 0) {
+        return res.status(409).json({
+          success: false,
+          message: "An area with this name already exists.",
+        });
+      }
 
       const result = await pool.query(
         `INSERT INTO areas (name)
          VALUES ($1)
-         RETURNING id, name, created_at`,
-        [trimmed]
+         RETURNING id, name, latitude, longitude, created_at`,
+        [validated.name]
       );
 
       return res.status(201).json({
@@ -3151,6 +3177,195 @@ app.post(
         success: false,
         message: "Failed to add area.",
       });
+    }
+  }
+);
+
+/* =========================
+   ADMIN EDIT AREA
+========================= */
+
+app.put(
+  "/api/admin/areas/:id",
+  authenticateToken,
+  authenticateAdmin,
+  async (req, res) => {
+    try {
+      const areaId = Number(req.params.id);
+      if (!Number.isInteger(areaId) || areaId <= 0) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid area ID.",
+        });
+      }
+
+      const validated = validateAreaName(req.body?.name);
+      if (!validated.ok) {
+        return res.status(400).json({
+          success: false,
+          message: validated.message,
+        });
+      }
+
+      const existing = await pool.query(
+        `SELECT id FROM areas WHERE id = $1 LIMIT 1`,
+        [areaId]
+      );
+      if (existing.rows.length === 0) {
+        return res.status(404).json({
+          success: false,
+          message: "Area not found.",
+        });
+      }
+
+      const dupCheck = await pool.query(
+        `SELECT id FROM areas WHERE LOWER(name) = LOWER($1) AND id <> $2 LIMIT 1`,
+        [validated.name, areaId]
+      );
+      if (dupCheck.rows.length > 0) {
+        return res.status(409).json({
+          success: false,
+          message: "An area with this name already exists.",
+        });
+      }
+
+      const result = await pool.query(
+        `UPDATE areas
+         SET name = $1
+         WHERE id = $2
+         RETURNING id, name, latitude, longitude, created_at`,
+        [validated.name, areaId]
+      );
+
+      if (result.rows.length === 0) {
+        return res.status(404).json({
+          success: false,
+          message: "Area not found.",
+        });
+      }
+
+      return res.json({
+        success: true,
+        message: "Area updated successfully.",
+        area: result.rows[0],
+      });
+    } catch (error) {
+      if (error.code === "23505") {
+        return res.status(409).json({
+          success: false,
+          message: "An area with this name already exists.",
+        });
+      }
+
+      console.error("Edit area error:", error.message);
+
+      return res.status(500).json({
+        success: false,
+        message: "Failed to update area.",
+      });
+    }
+  }
+);
+
+/* =========================
+   ADMIN DELETE AREA
+   Blocked if any doctor or record references it
+========================= */
+
+app.delete(
+  "/api/admin/areas/:id",
+  authenticateToken,
+  authenticateAdmin,
+  async (req, res) => {
+    let client;
+    try {
+      const areaId = Number(req.params.id);
+      if (!Number.isInteger(areaId) || areaId <= 0) {
+        return res.status(400).json({
+          success: false,
+          message: "Invalid area ID.",
+        });
+      }
+
+      client = await pool.connect();
+      await client.query("BEGIN");
+
+      // Lock parent area FOR UPDATE so FK FOR KEY SHARE locks serialize concurrent doctor assignments.
+      const areaRes = await client.query(
+        `SELECT id, name
+         FROM areas
+         WHERE id = $1
+         FOR UPDATE`,
+        [areaId]
+      );
+
+      if (areaRes.rows.length === 0) {
+        await client.query("ROLLBACK");
+        return res.status(404).json({
+          success: false,
+          message: "Area not found.",
+        });
+      }
+
+      const usageRes = await client.query(
+        `SELECT COUNT(*)::int AS count
+         FROM doctors
+         WHERE area_id = $1`,
+        [areaId]
+      );
+
+      const count = usageRes.rows[0].count;
+      if (count > 0) {
+        await client.query("ROLLBACK");
+        return res.status(409).json({
+          success: false,
+          message: `Cannot delete — ${count} doctor${count !== 1 ? "s are" : " is"} assigned to this area.`,
+        });
+      }
+
+      const result = await client.query(
+        `DELETE FROM areas
+         WHERE id = $1
+         RETURNING id, name`,
+        [areaId]
+      );
+
+      if (result.rows.length === 0) {
+        await client.query("ROLLBACK");
+        return res.status(404).json({
+          success: false,
+          message: "Area not found.",
+        });
+      }
+
+      await client.query("COMMIT");
+
+      return res.json({
+        success: true,
+        message: `Area "${result.rows[0].name}" deleted successfully.`,
+      });
+    } catch (error) {
+      if (client) {
+        await client.query("ROLLBACK").catch(() => {});
+      }
+
+      if (error.code === "23503") {
+        return res.status(409).json({
+          success: false,
+          message: "Cannot delete — this area is currently referenced by existing records.",
+        });
+      }
+
+      console.error("Delete area error:", error.message);
+
+      return res.status(500).json({
+        success: false,
+        message: "Failed to delete area.",
+      });
+    } finally {
+      if (client) {
+        client.release();
+      }
     }
   }
 );/* =========================
@@ -5001,43 +5216,6 @@ function ensurePatientRole(req, res, next) {
   next();
 }
 
-function validatePatientProfileInput({ name, email, phone }) {
-  if (typeof name !== "string" || name.trim().length < 2 || name.trim().length > 100) {
-    return { ok: false, message: "Full name must be between 2 and 100 characters." };
-  }
-
-  if (typeof phone !== "string" || phone.trim().length === 0) {
-    return { ok: false, message: "Phone number is required." };
-  }
-
-  // Strip visual separators while preserving leading 03... or +923... prefix for login compatibility.
-  const cleanPhone = phone.trim().replace(/[\s()-]+/g, "");
-  if (cleanPhone.length > 20 || !/^(03\d{9}|\+923\d{9}|923\d{9}|\d{10,15})$/.test(cleanPhone)) {
-    return {
-      ok: false,
-      message: "Please enter a valid phone number (e.g. 03001234567).",
-    };
-  }
-
-  let cleanEmail = null;
-  if (email !== undefined && email !== null && String(email).trim() !== "") {
-    cleanEmail = String(email).trim().toLowerCase();
-    if (cleanEmail.length > 150 || !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(cleanEmail)) {
-      return {
-        ok: false,
-        message: "Please enter a valid email address.",
-      };
-    }
-  }
-
-  return {
-    ok: true,
-    name: name.trim(),
-    phone: cleanPhone,
-    email: cleanEmail,
-  };
-}
-
 app.get("/api/patient/profile", authenticateToken, ensurePatientRole, async (req, res) => {
   try {
     const result = await pool.query(
@@ -5048,7 +5226,7 @@ app.get("/api/patient/profile", authenticateToken, ensurePatientRole, async (req
          u.phone,
          u.role,
          u.created_at,
-         p.date_of_birth,
+         TO_CHAR(p.date_of_birth, 'YYYY-MM-DD') AS date_of_birth,
          p.gender,
          p.address
        FROM public.users u
@@ -5105,8 +5283,8 @@ app.put("/api/patient/profile", authenticateToken, ensurePatientRole, async (req
     }
 
     const dupPhone = await client.query(
-      `SELECT id FROM public.users WHERE phone = $1 AND id <> $2 LIMIT 1`,
-      [validated.phone, req.user.id]
+      `SELECT id FROM public.users WHERE phone = ANY($1::text[]) AND id <> $2 LIMIT 1`,
+      [validated.phoneCandidates, req.user.id]
     );
     if (dupPhone.rows.length > 0) {
       await client.query("ROLLBACK");
@@ -5140,9 +5318,60 @@ app.put("/api/patient/profile", authenticateToken, ensurePatientRole, async (req
       [validated.name, validated.email, validated.phone, req.user.id]
     );
 
+    const existingPatientRes = await client.query(
+      `SELECT id,
+              TO_CHAR(date_of_birth, 'YYYY-MM-DD') AS date_of_birth,
+              gender,
+              address
+       FROM public.patients
+       WHERE user_id = $1
+       FOR UPDATE`,
+      [req.user.id]
+    );
+
+    const existingPatient = existingPatientRes.rows[0] || null;
+    const nextDateOfBirth = validated.hasDateOfBirth
+      ? validated.date_of_birth
+      : (existingPatient ? existingPatient.date_of_birth : null);
+    const nextGender = validated.hasGender
+      ? validated.gender
+      : (existingPatient ? existingPatient.gender : null);
+    const nextAddress = validated.hasAddress
+      ? validated.address
+      : (existingPatient ? existingPatient.address : null);
+
+    let patientFieldsRes;
+    if (existingPatient) {
+      patientFieldsRes = await client.query(
+        `UPDATE public.patients
+         SET date_of_birth = $1,
+             gender = $2,
+             address = $3
+         WHERE user_id = $4
+         RETURNING TO_CHAR(date_of_birth, 'YYYY-MM-DD') AS date_of_birth,
+                   gender,
+                   address`,
+        [nextDateOfBirth, nextGender, nextAddress, req.user.id]
+      );
+    } else {
+      patientFieldsRes = await client.query(
+        `INSERT INTO public.patients (user_id, date_of_birth, gender, address)
+         VALUES ($1, $2, $3, $4)
+         RETURNING TO_CHAR(date_of_birth, 'YYYY-MM-DD') AS date_of_birth,
+                   gender,
+                   address`,
+        [req.user.id, nextDateOfBirth, nextGender, nextAddress]
+      );
+    }
+
     await client.query("COMMIT");
 
     const updatedUser = updateRes.rows[0];
+    const updatedPatientFields = patientFieldsRes.rows[0] || {
+      date_of_birth: null,
+      gender: null,
+      address: null,
+    };
     const token = jwt.sign(
       {
         id: updatedUser.id,
@@ -5158,6 +5387,10 @@ app.put("/api/patient/profile", authenticateToken, ensurePatientRole, async (req
       success: true,
       message: "Profile updated successfully.",
       user: updatedUser,
+      profile: {
+        ...updatedUser,
+        ...updatedPatientFields,
+      },
       token,
     });
   } catch (error) {
@@ -5986,6 +6219,10 @@ app.post("/api/doctor/appointments/:id/video/end", authenticateToken, ensureDoct
 
 const PORT = process.env.PORT || 5000;
 
-app.listen(PORT, "0.0.0.0", () => {
-  console.log(`Doctor Markaz Backend running on port ${PORT}`);
-});
+if (process.env.DISABLE_SERVER_LISTEN !== "true") {
+  app.listen(PORT, "0.0.0.0", () => {
+    console.log(`Doctor Markaz Backend running on port ${PORT}`);
+  });
+}
+
+module.exports = { app, pool };

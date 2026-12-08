@@ -10,6 +10,9 @@ export type PatientProfileUser = {
   phone: string;
   role: string;
   created_at?: string;
+  date_of_birth?: string | null;
+  gender?: string | null;
+  address?: string | null;
 };
 
 type PatientProfileSectionProps = {
@@ -59,6 +62,9 @@ export function PatientProfileSection({
   const [name, setName] = useState(initialUser?.name || "");
   const [email, setEmail] = useState(initialUser?.email || "");
   const [phone, setPhone] = useState(initialUser?.phone || "");
+  const [dateOfBirth, setDateOfBirth] = useState(initialUser?.date_of_birth || "");
+  const [gender, setGender] = useState(initialUser?.gender || "");
+  const [address, setAddress] = useState(initialUser?.address || "");
   const [loadingProfile, setLoadingProfile] = useState(true);
   const [loadError, setLoadError] = useState("");
 
@@ -103,9 +109,13 @@ export function PatientProfileSection({
       }
 
       const p = data.profile;
+      const formattedDob = p.date_of_birth ? String(p.date_of_birth).slice(0, 10) : "";
       setName(p.name || "");
       setEmail(p.email || "");
       setPhone(p.phone || "");
+      setDateOfBirth(formattedDob);
+      setGender(p.gender || "");
+      setAddress(p.address || "");
       onProfileUpdated(
         {
           id: p.id,
@@ -136,19 +146,41 @@ export function PatientProfileSection({
     const trimmedName = name.trim();
     const trimmedEmail = email.trim().toLowerCase();
     const cleanPhone = phone.trim().replace(/[\s()-]+/g, "");
+    const trimmedDob = dateOfBirth.trim();
+    const trimmedGender = gender.trim();
+    const trimmedAddress = address.trim();
 
     if (trimmedName.length < 2 || trimmedName.length > 100) {
       setProfileError("Full name must be between 2 and 100 characters.");
       return;
     }
 
-    if (!/^(03\d{9}|\+923\d{9}|923\d{9}|\d{10,15})$/.test(cleanPhone)) {
-      setProfileError("Please enter a valid phone number (e.g. 03001234567).");
+    if (!/^(?:0092|\+92|92|0)3\d{9}$/.test(cleanPhone)) {
+      setProfileError("Please enter a valid Pakistani mobile number (e.g. 03001234567 or +923001234567).");
       return;
     }
 
     if (trimmedEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(trimmedEmail)) {
       setProfileError("Please enter a valid email address or leave it empty.");
+      return;
+    }
+
+    if (trimmedDob) {
+      const todayPkt = new Intl.DateTimeFormat("en-CA", {
+        timeZone: "Asia/Karachi",
+        year: "numeric",
+        month: "2-digit",
+        day: "2-digit",
+      }).format(new Date());
+
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(trimmedDob) || trimmedDob < "1900-01-01" || trimmedDob > todayPkt) {
+        setProfileError("Please enter a valid date of birth that is not in the future.");
+        return;
+      }
+    }
+
+    if (trimmedAddress.length > 500) {
+      setProfileError("Address must be 500 characters or fewer.");
       return;
     }
 
@@ -170,6 +202,9 @@ export function PatientProfileSection({
           name: trimmedName,
           email: trimmedEmail,
           phone: cleanPhone,
+          date_of_birth: trimmedDob || null,
+          gender: trimmedGender || null,
+          address: trimmedAddress || null,
         }),
       });
 
@@ -184,9 +219,15 @@ export function PatientProfileSection({
         return;
       }
 
-      setName(data.user.name || "");
-      setEmail(data.user.email || "");
-      setPhone(data.user.phone || "");
+      const savedProfile = data.profile || data.user;
+      setName(savedProfile.name || "");
+      setEmail(savedProfile.email || "");
+      setPhone(savedProfile.phone || "");
+      setDateOfBirth(
+        savedProfile.date_of_birth ? String(savedProfile.date_of_birth).slice(0, 10) : ""
+      );
+      setGender(savedProfile.gender || "");
+      setAddress(savedProfile.address || "");
       onProfileUpdated(data.user, data.token);
       setProfileSuccess(data.message || "Profile updated successfully.");
     } catch {
@@ -378,8 +419,72 @@ export function PatientProfileSection({
                 className="w-full min-h-[44px] rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-base sm:text-sm text-[#1E293B] outline-none transition focus:border-[#0F766E] focus:bg-white focus:ring-4 focus:ring-teal-500/10"
               />
               <p className="mt-1 text-[11px] text-slate-400">
-                Used to sign in to your Doctor Markaz account.
+                Used to sign in to your Doctor Markaz account. Supports 03XXXXXXXXX or +923XXXXXXXXX.
               </p>
+            </div>
+
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label htmlFor="profile-dob" className="block text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                    Date of Birth
+                  </label>
+                  <span className="text-[10px] font-medium text-slate-400">Optional</span>
+                </div>
+                <input
+                  id="profile-dob"
+                  type="date"
+                  min="1900-01-01"
+                  max={new Intl.DateTimeFormat("en-CA", {
+                    timeZone: "Asia/Karachi",
+                    year: "numeric",
+                    month: "2-digit",
+                    day: "2-digit",
+                  }).format(new Date())}
+                  value={dateOfBirth}
+                  onChange={(e) => setDateOfBirth(e.target.value)}
+                  className="w-full min-h-[44px] rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-base sm:text-sm text-[#1E293B] outline-none transition focus:border-[#0F766E] focus:bg-white focus:ring-4 focus:ring-teal-500/10"
+                />
+              </div>
+
+              <div>
+                <div className="flex items-center justify-between mb-1.5">
+                  <label htmlFor="profile-gender" className="block text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                    Gender
+                  </label>
+                  <span className="text-[10px] font-medium text-slate-400">Optional</span>
+                </div>
+                <select
+                  id="profile-gender"
+                  value={gender}
+                  onChange={(e) => setGender(e.target.value)}
+                  className="w-full min-h-[44px] rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-base sm:text-sm text-[#1E293B] outline-none transition focus:border-[#0F766E] focus:bg-white focus:ring-4 focus:ring-teal-500/10"
+                >
+                  <option value="">Select gender</option>
+                  <option value="male">Male</option>
+                  <option value="female">Female</option>
+                  <option value="other">Other</option>
+                  <option value="prefer_not_to_say">Prefer not to say</option>
+                </select>
+              </div>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-1.5">
+                <label htmlFor="profile-address" className="block text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                  Address
+                </label>
+                <span className="text-[10px] font-medium text-slate-400">Optional</span>
+              </div>
+              <textarea
+                id="profile-address"
+                rows={2}
+                maxLength={500}
+                value={address}
+                onChange={(e) => setAddress(e.target.value)}
+                placeholder="Enter your residential address (e.g. Phase 2, Hayatabad, Peshawar)"
+                className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-base sm:text-sm text-[#1E293B] outline-none transition focus:border-[#0F766E] focus:bg-white focus:ring-4 focus:ring-teal-500/10 resize-y"
+              />
             </div>
 
             <div className="pt-2">

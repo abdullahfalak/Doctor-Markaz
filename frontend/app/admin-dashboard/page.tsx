@@ -140,6 +140,7 @@ export default function AdminDashboard() {
   const [editingAreaId, setEditingAreaId] = useState<number | null>(null);
   const [editingAreaName, setEditingAreaName] = useState("");
   const [savingArea, setSavingArea] = useState(false);
+  const [deletingAreaId, setDeletingAreaId] = useState<number | null>(null);
   const [areaError, setAreaError] = useState("");
   const [areaMessage, setAreaMessage] = useState("");
 
@@ -787,8 +788,13 @@ export default function AdminDashboard() {
     setAreaError("");
     setAreaMessage("");
 
-    if (!areaInput.trim()) {
+    const trimmedArea = areaInput.trim().replace(/\s+/g, " ");
+    if (!trimmedArea) {
       setAreaError("Area name is required.");
+      return;
+    }
+    if (trimmedArea.length < 2 || trimmedArea.length > 100) {
+      setAreaError("Area name must be between 2 and 100 characters.");
       return;
     }
 
@@ -800,7 +806,7 @@ export default function AdminDashboard() {
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ name: areaInput.trim() }),
+        body: JSON.stringify({ name: trimmedArea }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || "Failed to add.");
@@ -834,8 +840,13 @@ export default function AdminDashboard() {
     setAreaError("");
     setAreaMessage("");
 
-    if (!editingAreaName.trim()) {
+    const trimmedEdit = editingAreaName.trim().replace(/\s+/g, " ");
+    if (!trimmedEdit) {
       setAreaError("Area name cannot be empty.");
+      return;
+    }
+    if (trimmedEdit.length < 2 || trimmedEdit.length > 100) {
+      setAreaError("Area name must be between 2 and 100 characters.");
       return;
     }
 
@@ -847,7 +858,7 @@ export default function AdminDashboard() {
           "Content-Type": "application/json",
           Authorization: `Bearer ${token}`,
         },
-        body: JSON.stringify({ name: editingAreaName.trim() }),
+        body: JSON.stringify({ name: trimmedEdit }),
       });
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || "Failed to update.");
@@ -871,6 +882,7 @@ export default function AdminDashboard() {
 
     setAreaError("");
     setAreaMessage("");
+    setDeletingAreaId(id);
 
     try {
       const res = await fetch(`${API_URL}/api/admin/areas/${id}`, {
@@ -884,6 +896,8 @@ export default function AdminDashboard() {
       await loadDoctorFormData();
     } catch (err) {
       setAreaError(err instanceof Error ? err.message : "Server error.");
+    } finally {
+      setDeletingAreaId(null);
     }
   };
 
@@ -1637,9 +1651,10 @@ export default function AdminDashboard() {
                             <button
                               type="button"
                               onClick={() => void deleteArea(area.id, area.name)}
-                              className="rounded-lg bg-rose-50 px-3 py-1 text-xs font-bold text-rose-600 hover:bg-rose-100 transition"
+                              disabled={deletingAreaId === area.id}
+                              className="rounded-lg bg-rose-50 px-3 py-1 text-xs font-bold text-rose-600 hover:bg-rose-100 disabled:opacity-50 transition cursor-pointer"
                             >
-                              Delete
+                              {deletingAreaId === area.id ? "Deleting…" : "Delete"}
                             </button>
                           </div>
                         </>

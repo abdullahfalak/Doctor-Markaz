@@ -105,9 +105,31 @@ export default function RegisterPage() {
     e.preventDefault();
     setError("");
 
+    const trimmedName = name.trim();
+    if (trimmedName.length < 2 || trimmedName.length > 100) {
+      setError("Full name must be between 2 and 100 characters.");
+      return;
+    }
+
+    const compactPhone = phone.trim().replace(/[\s()-]+/g, "");
+    if (!/^(?:0092|\+92|92|0)3\d{9}$/.test(compactPhone)) {
+      setError("Please enter a valid Pakistani mobile number (e.g. 03001234567 or +923001234567).");
+      return;
+    }
+
     const trimmedEmail = email.trim().toLowerCase();
     if (trimmedEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(trimmedEmail)) {
       setError("Please enter a valid email address or leave it blank.");
+      return;
+    }
+
+    if (password.trim().length === 0) {
+      setError("Password cannot consist only of spaces.");
+      return;
+    }
+
+    if (password.length < 6 || password.length > 128) {
+      setError("Password must be between 6 and 128 characters.");
       return;
     }
 
@@ -118,7 +140,7 @@ export default function RegisterPage() {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          name: name.trim(),
+          name: trimmedName,
           phone: phone.trim(),
           password,
           ...(trimmedEmail ? { email: trimmedEmail } : {}),
@@ -224,11 +246,15 @@ export default function RegisterPage() {
                   inputMode="tel"
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
-                  placeholder="03001234567"
+                  placeholder="03001234567 or +923001234567"
                   required
+                  maxLength={20}
                   className="w-full min-h-[44px] rounded-xl border border-slate-200 bg-slate-50/50 pl-10 pr-4 py-3 text-base sm:text-sm text-[#1E293B] placeholder:text-slate-400 outline-none transition focus:border-[#0F766E] focus:bg-white focus:ring-4 focus:ring-teal-500/10"
                 />
               </div>
+              <p className="mt-1.5 text-[11px] text-slate-400">
+                Supports 03XXXXXXXXX, +923XXXXXXXXX, or 923XXXXXXXXX.
+              </p>
             </div>
 
             {/* Optional Email Field */}
@@ -274,6 +300,7 @@ export default function RegisterPage() {
                   placeholder="Create a secure password"
                   required
                   minLength={6}
+                  maxLength={128}
                   className="w-full min-h-[44px] rounded-xl border border-slate-200 bg-slate-50/50 pl-10 pr-12 py-3 text-base sm:text-sm text-[#1E293B] placeholder:text-slate-400 outline-none transition focus:border-[#0F766E] focus:bg-white focus:ring-4 focus:ring-teal-500/10"
                 />
                 <button
