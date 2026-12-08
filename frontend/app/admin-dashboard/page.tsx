@@ -10,6 +10,7 @@ import {
   getStatusClass,
   getImageUrl,
 } from "@/lib/api";
+import { AdminVerificationSection } from "@/components/AdminVerificationSection";
 
 type Stats = {
   total_doctors: number;
@@ -186,17 +187,20 @@ export default function AdminDashboard() {
     }
   }, [getToken]);
 
-  const loadDashboard = useCallback(async () => {
-    const token = getToken();
+  const loadDashboard = useCallback(
+    async (silent = false) => {
+      const token = getToken();
 
-    if (!token) {
-      router.push("/login");
-      return;
-    }
+      if (!token) {
+        router.push("/login");
+        return;
+      }
 
-    try {
-      setLoading(true);
-      setMessage("");
+      try {
+        if (!silent) {
+          setLoading(true);
+        }
+        setMessage("");
 
       const headers = {
         Authorization: `Bearer ${token}`,
@@ -248,7 +252,9 @@ export default function AdminDashboard() {
           : "Dashboard data load nahi ho saka."
       );
     } finally {
-      setLoading(false);
+      if (!silent) {
+        setLoading(false);
+      }
     }
   }, [getToken, router]);
 
@@ -1108,6 +1114,9 @@ export default function AdminDashboard() {
             </div>
           ))}
         </section>
+
+        {/* Doctor PMDC Verification Queue */}
+        <AdminVerificationSection onVerificationChanged={() => loadDashboard(true)} />
 
         {/* Doctor Management */}
         <section className="mb-8 sm:mb-10 overflow-hidden rounded-2xl sm:rounded-3xl border border-slate-200/80 bg-white shadow-sm">

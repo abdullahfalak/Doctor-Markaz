@@ -32,6 +32,8 @@ npm-debug.log*
 # Private uploads and patient documents
 uploads/
 **/uploads/
+private_uploads/
+**/private_uploads/
 storage/
 **/storage/
 

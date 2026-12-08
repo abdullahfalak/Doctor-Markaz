@@ -86,6 +86,43 @@ function getTypeStyle(type: string): { label: string; pillClass: string; dotClas
         pillClass: "bg-sky-50 text-sky-700 border-sky-200",
         dotClass: "bg-sky-600",
       };
+    case "doctor_verification_submitted":
+      return {
+        label: "Verification",
+        pillClass: "bg-amber-50 text-amber-800 border-amber-200",
+        dotClass: "bg-amber-500",
+      };
+    case "doctor_verification_under_review":
+      return {
+        label: "Under Review",
+        pillClass: "bg-sky-50 text-sky-700 border-sky-200",
+        dotClass: "bg-sky-600",
+      };
+    case "doctor_verification_approved":
+      return {
+        label: "PMDC Approved",
+        pillClass: "bg-emerald-50 text-emerald-700 border-emerald-200",
+        dotClass: "bg-emerald-600",
+      };
+    case "doctor_verification_rejected":
+    case "doctor_verification_suspended":
+      return {
+        label: "Verification Alert",
+        pillClass: "bg-rose-50 text-rose-700 border-rose-200",
+        dotClass: "bg-rose-600",
+      };
+    case "pmdc_expiring":
+      return {
+        label: "PMDC Expiring",
+        pillClass: "bg-amber-50 text-amber-800 border-amber-200",
+        dotClass: "bg-amber-600",
+      };
+    case "pmdc_expired":
+      return {
+        label: "PMDC Expired",
+        pillClass: "bg-rose-50 text-rose-700 border-rose-200",
+        dotClass: "bg-rose-600",
+      };
     default:
       return {
         label: "Update",

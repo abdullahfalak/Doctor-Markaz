@@ -37,6 +37,13 @@ const {
   validatePatientProfileInput,
   validateAreaName,
 } = require("./validation");
+const {
+  VERIFICATION_STATUSES,
+  recordVerificationAuditLog,
+} = require("./verificationService");
+const {
+  createDoctorVerificationRoutes,
+} = require("./routes/doctorVerificationRoutes");
 
 /* =========================
    ENVIRONMENT CONFIGURATION
@@ -492,6 +499,7 @@ app.get("/api/doctors", async (req, res) => {
       LEFT JOIN areas
         ON doctors.area_id = areas.id
       WHERE doctors.is_verified = TRUE
+        AND COALESCE(doctors.verification_status, 'approved') = 'approved'
       ORDER BY doctors.id DESC
     `);
 
@@ -544,6 +552,7 @@ app.get("/api/doctors/search", async (req, res) => {
       LEFT JOIN areas
         ON doctors.area_id = areas.id
       WHERE doctors.is_verified = TRUE
+        AND COALESCE(doctors.verification_status, 'approved') = 'approved'
     `;
 
     const values = [];
@@ -618,6 +627,7 @@ app.get("/api/doctors/:id", async (req, res) => {
         ON doctors.area_id = areas.id
       WHERE doctors.id = $1
         AND doctors.is_verified = TRUE
+        AND COALESCE(doctors.verification_status, 'approved') = 'approved'
       `,
       [doctorId]
     );
@@ -660,7 +670,7 @@ app.get("/api/doctors/:id/reviews", async (req, res) => {
     }
 
     const docCheck = await pool.query(
-      `SELECT id FROM doctors WHERE id = $1 AND is_verified = TRUE`,
+      `SELECT id FROM doctors WHERE id = $1 AND is_verified = TRUE AND COALESCE(verification_status, 'approved') = 'approved'`,
       [doctorId]
     );
 
@@ -1155,6 +1165,25 @@ async function validateAndReserveSlot(client, {
     }
   }
 
+  // Verify doctor remains verified & approved (protects reschedules as well as new bookings).
+  const docEligibility = await client.query(
+    `SELECT id, is_verified, COALESCE(verification_status, 'approved') AS verification_status
+     FROM doctors
+     WHERE id = $1`,
+    [doctorId]
+  );
+  if (
+    docEligibility.rows.length === 0 ||
+    !docEligibility.rows[0].is_verified ||
+    docEligibility.rows[0].verification_status !== VERIFICATION_STATUSES.APPROVED
+  ) {
+    return {
+      ok: false,
+      status: 400,
+      message: "Doctor is not currently PMDC-verified and approved for appointments.",
+    };
+  }
+
   // Serialize bookings/reschedules for the same doctor and date to eliminate slot/token race conditions.
   await client.query(
     `SELECT pg_advisory_xact_lock($1::integer, hashtext($2::text))`,
@@ -1336,10 +1365,12 @@ app.post(
 
       // Verify doctor.
       const doctorResult = await client.query(
-        `SELECT id, is_verified, COALESCE(supports_video, FALSE) AS supports_video
+        `SELECT id, is_verified, COALESCE(verification_status, 'approved') AS verification_status,
+                COALESCE(supports_video, FALSE) AS supports_video
          FROM doctors
          WHERE id = $1
-           AND is_verified = TRUE`,
+           AND is_verified = TRUE
+           AND COALESCE(verification_status, 'approved') = 'approved'`,
         [doctorId]
       );
 
@@ -1779,7 +1810,7 @@ app.patch(
       // Find the logged-in doctor's profile
       const doctorResult = await pool.query(
         `
-        SELECT id
+        SELECT id, is_verified, COALESCE(verification_status, 'approved') AS verification_status
         FROM doctors
         WHERE user_id = $1
         `,
@@ -1790,6 +1821,18 @@ app.patch(
         return res.status(404).json({
           success: false,
           message: "Doctor profile not found",
+        });
+      }
+
+      if (
+        status === "confirmed" &&
+        (!doctorResult.rows[0].is_verified ||
+          doctorResult.rows[0].verification_status !== VERIFICATION_STATUSES.APPROVED)
+      ) {
+        return res.status(403).json({
+          success: false,
+          message:
+            "Your account must be PMDC-verified and approved before confirming appointments.",
         });
       }
 
@@ -2001,7 +2044,10 @@ app.get(
           doctors.address,
           doctors.bio,
           doctors.profile_image,
-          doctors.is_verified
+          doctors.is_verified,
+          doctors.pmdc_number,
+          TO_CHAR(doctors.pmdc_expiry_date, 'YYYY-MM-DD') AS pmdc_expiry_date,
+          COALESCE(doctors.verification_status, CASE WHEN doctors.is_verified THEN 'approved' ELSE 'pending' END) AS verification_status
         FROM doctors
         JOIN users
           ON doctors.user_id = users.id
@@ -2196,10 +2242,14 @@ app.post(
             address,
             bio,
             profile_image,
-            is_verified
+            is_verified,
+            verification_status,
+            verification_submitted_at,
+            verified_at,
+            verified_by
           )
         VALUES
-          ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
+          ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW(), $13, $14)
         RETURNING *
         `,
         [
@@ -2214,6 +2264,9 @@ app.post(
           bio || null,
           profile_image || null,
           is_verified === true,
+          is_verified === true ? VERIFICATION_STATUSES.APPROVED : VERIFICATION_STATUSES.PENDING,
+          is_verified === true ? new Date() : null,
+          is_verified === true ? req.user.id : null,
         ]
       );
 
@@ -2496,22 +2549,44 @@ app.patch(
   authenticateAdmin,
   async (req, res) => {
     try {
+      const doctorId = Number(req.params.id);
+      if (!Number.isInteger(doctorId) || doctorId <= 0) {
+        return res.status(400).json({ success: false, message: "Invalid doctor ID." });
+      }
+
+      const prevRes = await pool.query(
+        `SELECT id, verification_status FROM doctors WHERE id = $1 LIMIT 1`,
+        [doctorId]
+      );
+      if (prevRes.rows.length === 0) {
+        return res.status(404).json({ success: false, message: "Doctor not found" });
+      }
+
       const result = await pool.query(
         `
         UPDATE doctors
-        SET is_verified = TRUE
+        SET is_verified = TRUE,
+            verification_status = 'approved',
+            verified_at = COALESCE(verified_at, NOW()),
+            verified_by = $2,
+            rejection_reason = NULL,
+            correction_notes = NULL,
+            last_reviewed_at = NOW()
         WHERE id = $1
         RETURNING *
         `,
-        [req.params.id]
+        [doctorId, req.user.id]
       );
 
-      if (result.rows.length === 0) {
-        return res.status(404).json({
-          success: false,
-          message: "Doctor not found",
-        });
-      }
+      await recordVerificationAuditLog(pool, {
+        doctorId,
+        actorUserId: req.user.id,
+        actorRole: "admin",
+        action: "legacy_admin_verify",
+        previousStatus: prevRes.rows[0].verification_status,
+        newStatus: VERIFICATION_STATUSES.APPROVED,
+        reason: "Verified via admin doctor management action.",
+      });
 
       res.json({
         success: true,
@@ -2534,22 +2609,41 @@ app.patch(
   authenticateAdmin,
   async (req, res) => {
     try {
+      const doctorId = Number(req.params.id);
+      if (!Number.isInteger(doctorId) || doctorId <= 0) {
+        return res.status(400).json({ success: false, message: "Invalid doctor ID." });
+      }
+
+      const prevRes = await pool.query(
+        `SELECT id, verification_status FROM doctors WHERE id = $1 LIMIT 1`,
+        [doctorId]
+      );
+      if (prevRes.rows.length === 0) {
+        return res.status(404).json({ success: false, message: "Doctor not found" });
+      }
+
       const result = await pool.query(
         `
         UPDATE doctors
-        SET is_verified = FALSE
+        SET is_verified = FALSE,
+            verification_status = 'pending',
+            supports_video = FALSE,
+            last_reviewed_at = NOW()
         WHERE id = $1
         RETURNING *
         `,
-        [req.params.id]
+        [doctorId]
       );
 
-      if (result.rows.length === 0) {
-        return res.status(404).json({
-          success: false,
-          message: "Doctor not found",
-        });
-      }
+      await recordVerificationAuditLog(pool, {
+        doctorId,
+        actorUserId: req.user.id,
+        actorRole: "admin",
+        action: "legacy_admin_unverify",
+        previousStatus: prevRes.rows[0].verification_status,
+        newStatus: VERIFICATION_STATUSES.PENDING,
+        reason: "Verification removed via admin doctor management action.",
+      });
 
       res.json({
         success: true,
@@ -2582,20 +2676,37 @@ app.patch(
         });
       }
 
-      const result = await pool.query(
-        `UPDATE doctors
-         SET is_verified = FALSE
-         WHERE id = $1
-         RETURNING id, is_verified`,
+      const prevRes = await pool.query(
+        `SELECT id, verification_status FROM doctors WHERE id = $1 LIMIT 1`,
         [doctorId]
       );
-
-      if (result.rows.length === 0) {
+      if (prevRes.rows.length === 0) {
         return res.status(404).json({
           success: false,
           message: "Doctor not found.",
         });
       }
+
+      const result = await pool.query(
+        `UPDATE doctors
+         SET is_verified = FALSE,
+             verification_status = 'suspended',
+             supports_video = FALSE,
+             last_reviewed_at = NOW()
+         WHERE id = $1
+         RETURNING id, is_verified, verification_status`,
+        [doctorId]
+      );
+
+      await recordVerificationAuditLog(pool, {
+        doctorId,
+        actorUserId: req.user.id,
+        actorRole: "admin",
+        action: "suspended",
+        previousStatus: prevRes.rows[0].verification_status,
+        newStatus: VERIFICATION_STATUSES.SUSPENDED,
+        reason: "Deactivated via admin doctor management action.",
+      });
 
       return res.json({
         success: true,
@@ -3656,6 +3767,7 @@ app.get(
         FROM doctors
         WHERE id = $1
           AND is_verified = TRUE
+          AND COALESCE(verification_status, 'approved') = 'approved'
         `,
         [doctorId]
       );
@@ -3749,6 +3861,7 @@ app.get(
         FROM doctors
         WHERE id = $1
           AND is_verified = TRUE
+          AND COALESCE(verification_status, 'approved') = 'approved'
         `,
         [doctorId]
       );
@@ -3868,7 +3981,8 @@ app.get("/api/doctors/:id/alternatives", async (req, res) => {
         a.name AS area,
         a.latitude,
         a.longitude,
-        d.is_verified
+        d.is_verified,
+        COALESCE(d.verification_status, CASE WHEN d.is_verified THEN 'approved' ELSE 'pending' END) AS verification_status
       FROM doctors d
       JOIN users u ON d.user_id = u.id
       LEFT JOIN specializations s ON d.specialization_id = s.id
@@ -3886,7 +4000,7 @@ app.get("/api/doctors/:id/alternatives", async (req, res) => {
 
     const preferredDoctor = doctorResult.rows[0];
 
-    if (!preferredDoctor.is_verified) {
+    if (!preferredDoctor.is_verified || preferredDoctor.verification_status !== VERIFICATION_STATUSES.APPROVED) {
       return res.status(404).json({
         success: false,
         message: "Doctor is not verified.",
@@ -3935,6 +4049,7 @@ app.get("/api/doctors/:id/alternatives", async (req, res) => {
       WHERE d.id != $1
         AND d.specialization_id = $4
         AND d.is_verified = TRUE
+        AND COALESCE(d.verification_status, 'approved') = 'approved'
         AND a.latitude IS NOT NULL
         AND a.longitude IS NOT NULL
       ORDER BY distance_km ASC, d.consultation_fee ASC, d.id ASC`,
@@ -4242,7 +4357,7 @@ app.get("/api/doctors/:id/live-queue", async (req, res) => {
 
     // Verify verified doctor
     const docRes = await pool.query(
-      `SELECT id FROM doctors WHERE id = $1 AND is_verified = TRUE`,
+      `SELECT id FROM doctors WHERE id = $1 AND is_verified = TRUE AND COALESCE(verification_status, 'approved') = 'approved'`,
       [doctorId]
     );
     if (docRes.rows.length === 0) {
@@ -4404,7 +4519,10 @@ app.get("/api/doctor/queue/today", authenticateToken, async (req, res) => {
       return res.status(403).json({ success: false, message: "Doctor access required." });
     }
 
-    const docRes = await pool.query(`SELECT id FROM doctors WHERE user_id = $1`, [req.user.id]);
+    const docRes = await pool.query(
+      `SELECT id FROM doctors WHERE user_id = $1`,
+      [req.user.id]
+    );
     if (docRes.rows.length === 0) {
       return res.status(404).json({ success: false, message: "Doctor profile not found." });
     }
@@ -4478,9 +4596,20 @@ app.post("/api/doctor/queue/start", authenticateToken, async (req, res) => {
       return res.status(403).json({ success: false, message: "Doctor access required." });
     }
 
-    const docRes = await pool.query(`SELECT id FROM doctors WHERE user_id = $1`, [req.user.id]);
+    const docRes = await pool.query(
+      `SELECT id, is_verified, COALESCE(verification_status, 'approved') AS verification_status
+       FROM doctors
+       WHERE user_id = $1`,
+      [req.user.id]
+    );
     if (docRes.rows.length === 0) {
       return res.status(404).json({ success: false, message: "Doctor profile not found." });
+    }
+    if (!docRes.rows[0].is_verified || docRes.rows[0].verification_status !== VERIFICATION_STATUSES.APPROVED) {
+      return res.status(403).json({
+        success: false,
+        message: "Only PMDC-verified doctors can start clinic queue sessions.",
+      });
     }
     const doctorId = docRes.rows[0].id;
 
@@ -4514,9 +4643,20 @@ app.post("/api/doctor/queue/end", authenticateToken, async (req, res) => {
       return res.status(403).json({ success: false, message: "Doctor access required." });
     }
 
-    const docRes = await pool.query(`SELECT id FROM doctors WHERE user_id = $1`, [req.user.id]);
+    const docRes = await pool.query(
+      `SELECT id, is_verified, COALESCE(verification_status, 'approved') AS verification_status
+       FROM doctors
+       WHERE user_id = $1`,
+      [req.user.id]
+    );
     if (docRes.rows.length === 0) {
       return res.status(404).json({ success: false, message: "Doctor profile not found." });
+    }
+    if (!docRes.rows[0].is_verified || docRes.rows[0].verification_status !== VERIFICATION_STATUSES.APPROVED) {
+      return res.status(403).json({
+        success: false,
+        message: "Only PMDC-verified doctors can start clinic queue sessions.",
+      });
     }
     const doctorId = docRes.rows[0].id;
 
@@ -4710,9 +4850,20 @@ app.patch("/api/doctor/queue/complete-current", authenticateToken, async (req, r
       return res.status(403).json({ success: false, message: "Doctor access required." });
     }
 
-    const docRes = await pool.query(`SELECT id FROM doctors WHERE user_id = $1`, [req.user.id]);
+    const docRes = await pool.query(
+      `SELECT id, is_verified, COALESCE(verification_status, 'approved') AS verification_status
+       FROM doctors
+       WHERE user_id = $1`,
+      [req.user.id]
+    );
     if (docRes.rows.length === 0) {
       return res.status(404).json({ success: false, message: "Doctor profile not found." });
+    }
+    if (!docRes.rows[0].is_verified || docRes.rows[0].verification_status !== VERIFICATION_STATUSES.APPROVED) {
+      return res.status(403).json({
+        success: false,
+        message: "Only PMDC-verified doctors can start clinic queue sessions.",
+      });
     }
     const doctorId = docRes.rows[0].id;
 
@@ -4751,9 +4902,20 @@ app.patch("/api/doctor/queue/skip-current", authenticateToken, async (req, res) 
       return res.status(403).json({ success: false, message: "Doctor access required." });
     }
 
-    const docRes = await pool.query(`SELECT id FROM doctors WHERE user_id = $1`, [req.user.id]);
+    const docRes = await pool.query(
+      `SELECT id, is_verified, COALESCE(verification_status, 'approved') AS verification_status
+       FROM doctors
+       WHERE user_id = $1`,
+      [req.user.id]
+    );
     if (docRes.rows.length === 0) {
       return res.status(404).json({ success: false, message: "Doctor profile not found." });
+    }
+    if (!docRes.rows[0].is_verified || docRes.rows[0].verification_status !== VERIFICATION_STATUSES.APPROVED) {
+      return res.status(403).json({
+        success: false,
+        message: "Only PMDC-verified doctors can start clinic queue sessions.",
+      });
     }
     const doctorId = docRes.rows[0].id;
 
@@ -4796,9 +4958,20 @@ app.patch("/api/doctor/appointments/:id/check-in", authenticateToken, async (req
       return res.status(400).json({ success: false, message: "Invalid appointment ID." });
     }
 
-    const docRes = await pool.query(`SELECT id FROM doctors WHERE user_id = $1`, [req.user.id]);
+    const docRes = await pool.query(
+      `SELECT id, is_verified, COALESCE(verification_status, 'approved') AS verification_status
+       FROM doctors
+       WHERE user_id = $1`,
+      [req.user.id]
+    );
     if (docRes.rows.length === 0) {
       return res.status(404).json({ success: false, message: "Doctor profile not found." });
+    }
+    if (!docRes.rows[0].is_verified || docRes.rows[0].verification_status !== VERIFICATION_STATUSES.APPROVED) {
+      return res.status(403).json({
+        success: false,
+        message: "Only PMDC-verified doctors can start clinic queue sessions.",
+      });
     }
     const doctorId = docRes.rows[0].id;
 
@@ -5158,13 +5331,14 @@ app.patch("/api/notifications/:id/read", authenticateToken, ensurePatientOrDocto
    SCHEDULED APPOINTMENT REMINDERS (VERCEL CRON COMPATIBLE)
 ========================= */
 
-async function handleAppointmentRemindersCron(req, res) {
+function verifyCronSecret(req, res) {
   const expectedSecret = process.env.CRON_SECRET ? process.env.CRON_SECRET.trim() : "";
   if (!expectedSecret) {
-    return res.status(503).json({
+    res.status(503).json({
       success: false,
       message: "CRON_SECRET is not configured on the server.",
     });
+    return false;
   }
 
   const authHeader = req.headers.authorization || "";
@@ -5180,11 +5354,18 @@ async function handleAppointmentRemindersCron(req, res) {
     crypto.timingSafeEqual(providedBuf, expectedBuf);
 
   if (!authorized) {
-    return res.status(401).json({
+    res.status(401).json({
       success: false,
       message: "Unauthorized cron request.",
     });
+    return false;
   }
+
+  return true;
+}
+
+async function handleAppointmentRemindersCron(req, res) {
+  if (!verifyCronSecret(req, res)) return;
 
   try {
     const createdReminders = await generateDueAppointmentReminders(pool);
@@ -5627,6 +5808,11 @@ async function fetchDoctorProfileByUserId(db, userId) {
        d.bio,
        d.profile_image,
        d.is_verified,
+       d.pmdc_number,
+       TO_CHAR(d.pmdc_expiry_date, 'YYYY-MM-DD') AS pmdc_expiry_date,
+       COALESCE(d.verification_status, CASE WHEN d.is_verified THEN 'approved' ELSE 'pending' END) AS verification_status,
+       d.rejection_reason,
+       d.correction_notes,
        COALESCE(d.supports_video, FALSE) AS supports_video,
        d.created_at
      FROM public.doctors d
@@ -5824,6 +6010,21 @@ app.patch("/api/doctor/password", authenticateToken, ensureDoctorRole, (req, res
   })
 );
 
+app.use(
+  createDoctorVerificationRoutes({
+    pool,
+    authenticateToken,
+    authenticateAdmin,
+    ensureDoctorRole,
+    authLimiter,
+    verifyCronSecret,
+    isProduction,
+    hasCloudinary,
+    cloudinary,
+    sendServerError,
+  })
+);
+
 /* =========================
    EMBEDDED VIDEO CONSULTATION ROUTES
 ========================= */
@@ -5848,6 +6049,8 @@ async function loadVideoAppointmentForActor(db, appointmentId, user) {
        a.video_started_at,
        a.video_ended_at,
        d.user_id AS doctor_user_id,
+       d.is_verified AS doctor_is_verified,
+       COALESCE(d.verification_status, CASE WHEN d.is_verified THEN 'approved' ELSE 'pending' END) AS doctor_verification_status,
        du.name AS doctor_name,
        d.clinic_name,
        s.name AS specialization,
@@ -6006,6 +6209,14 @@ app.get("/api/appointments/:id/video-session", authenticateToken, async (req, re
     }
 
     const appt = loaded.appointment;
+    if (!appt.doctor_is_verified || appt.doctor_verification_status !== VERIFICATION_STATUSES.APPROVED) {
+      return res.status(403).json({
+        success: false,
+        code: "DOCTOR_NOT_VERIFIED",
+        message: "Doctor PMDC verification is not currently active.",
+      });
+    }
+
     const eligible = validateEligibleVideoAppointment(appt);
     if (!eligible.ok) {
       return res.status(eligible.status).json({
@@ -6086,6 +6297,14 @@ app.post("/api/doctor/appointments/:id/video/start", authenticateToken, ensureDo
     }
 
     const appt = loaded.appointment;
+    if (!appt.doctor_is_verified || appt.doctor_verification_status !== VERIFICATION_STATUSES.APPROVED) {
+      return res.status(403).json({
+        success: false,
+        code: "DOCTOR_NOT_VERIFIED",
+        message: "Doctor PMDC verification is not currently active.",
+      });
+    }
+
     const eligible = validateEligibleVideoAppointment(appt);
     if (!eligible.ok) {
       return res.status(eligible.status).json({

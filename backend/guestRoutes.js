@@ -1,4 +1,4 @@
-﻿const express = require("express");
+const express = require("express");
 const rateLimit = require("express-rate-limit");
 
 const {
@@ -98,6 +98,7 @@ module.exports = function createGuestRoutes(pool) {
         WHERE dpm.doctor_id = $1
           AND dpm.is_enabled = TRUE
           AND d.is_verified = TRUE
+          AND COALESCE(d.verification_status, 'approved') = 'approved'
         ORDER BY dpm.id ASC
         `,
         [doctorId]

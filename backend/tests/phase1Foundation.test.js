@@ -243,6 +243,7 @@ function createInMemoryState() {
         bio: "Cardiologist",
         profile_image: null,
         is_verified: true,
+        verification_status: "approved",
         supports_video: false,
       },
     ],
@@ -530,10 +531,27 @@ function createMockPool(state) {
       return { rows: p ? [{ id: p.id }] : [] };
     }
 
-    if (q.includes("SELECT id, is_verified, COALESCE(supports_video, FALSE) AS supports_video FROM doctors WHERE id = $1")) {
+    if (
+      q.includes("FROM doctors WHERE id = $1") &&
+      q.includes("verification_status")
+    ) {
       const [docId] = params;
       const d = state.doctors.find((x) => x.id === docId);
-      return { rows: d ? [{ id: d.id, is_verified: d.is_verified, supports_video: d.supports_video }] : [] };
+      if (!d) return { rows: [] };
+      const status = d.verification_status || "approved";
+      if (q.includes("AND is_verified = TRUE") && (!d.is_verified || status !== "approved")) {
+        return { rows: [] };
+      }
+      return {
+        rows: [
+          {
+            id: d.id,
+            is_verified: d.is_verified,
+            verification_status: status,
+            supports_video: d.supports_video,
+          },
+        ],
+      };
     }
 
     if (q.includes("SELECT $1::date >= CURRENT_DATE AS is_future_or_today")) {

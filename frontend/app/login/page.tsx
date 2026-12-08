@@ -249,7 +249,7 @@ function LoginForm() {
           </form>
 
           {/* Registration Link */}
-          <div className="mt-6 pt-6 border-t border-slate-100 text-center">
+          <div className="mt-6 pt-6 border-t border-slate-100 text-center space-y-2">
             <p className="text-xs sm:text-sm text-slate-500">
               New to Doctor Markaz?{" "}
               <Link
@@ -257,6 +257,15 @@ function LoginForm() {
                 className="font-bold text-[#0F766E] hover:text-[#115E59] hover:underline underline-offset-4 transition"
               >
                 Create a Patient Account
+              </Link>
+            </p>
+            <p className="text-xs sm:text-sm text-slate-500">
+              Are you a doctor?{" "}
+              <Link
+                href="/doctor/register"
+                className="font-bold text-[#0F766E] hover:text-[#115E59] hover:underline underline-offset-4 transition"
+              >
+                Register as Doctor (PMDC)
               </Link>
             </p>
           </div>

@@ -7,6 +7,7 @@ import { API_URL, formatDate, formatTime, getStatusClass, getImageUrl, getQueueS
 import { NotificationBell } from "@/components/NotificationBell";
 import { RescheduleModal } from "@/components/RescheduleModal";
 import { DoctorProfileSection } from "@/components/DoctorProfileSection";
+import { DoctorVerificationSection, type VerificationStatusSummary } from "@/components/DoctorVerificationSection";
 import { useNotifications } from "@/lib/useNotifications";
 
 type Appointment = {
@@ -198,8 +199,9 @@ export default function DoctorDashboard() {
   const [queueMessage, setQueueMessage] = useState("");
   const [queueError, setQueueError] = useState("");
 
-  // Navigation tab state: "queue" | "appointments" | "schedule" | "profile"
-  const [activeTab, setActiveTab] = useState<"queue" | "appointments" | "schedule" | "profile">("queue");
+  // Navigation tab state: "queue" | "appointments" | "schedule" | "profile" | "verification"
+  const [activeTab, setActiveTab] = useState<"queue" | "appointments" | "schedule" | "profile" | "verification">("queue");
+  const [verificationSummary, setVerificationSummary] = useState<VerificationStatusSummary | null>(null);
   // Appointments filter: "all" | "pending" | "upcoming" | "completed" | "cancelled"
   const [apptFilter, setApptFilter] = useState<"all" | "pending" | "upcoming" | "completed" | "cancelled">("all");
 
@@ -224,6 +226,29 @@ export default function DoctorDashboard() {
   // Authentication
   // ==========================================
 
+  const fetchVerificationSummary = useCallback(
+    async (token: string) => {
+      try {
+        const res = await fetch(`${API_URL}/api/doctor/verification`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (res.status === 401) {
+          localStorage.removeItem("doctorMarkazToken");
+          localStorage.removeItem("doctorMarkazUser");
+          router.push("/login");
+          return;
+        }
+        if (res.ok) {
+          const data = await res.json();
+          setVerificationSummary(data.verification || null);
+        }
+      } catch (err) {
+        console.error("Verification summary fetch error:", err);
+      }
+    },
+    [router]
+  );
+
   useEffect(() => {
     const token = localStorage.getItem("doctorMarkazToken");
     const userData = localStorage.getItem("doctorMarkazUser");
@@ -245,10 +270,18 @@ export default function DoctorDashboard() {
         setDoctorName(user.name);
       }
 
+      if (typeof window !== "undefined") {
+        const requestedTab = new URLSearchParams(window.location.search).get("tab");
+        if (requestedTab === "verification") {
+          queueMicrotask(() => setActiveTab("verification"));
+        }
+      }
+
       setIsDoctorAuthed(true);
       fetchAppointments(token);
       fetchAvailability(token);
       fetchTodayQueue(token);
+      void Promise.resolve().then(() => fetchVerificationSummary(token));
     } catch (err) {
       console.error(err);
 
@@ -257,7 +290,7 @@ export default function DoctorDashboard() {
 
       router.push("/login");
     }
-  }, [router]);
+  }, [router, fetchVerificationSummary]);
 
   // ==========================================
   // Fetch Today's Queue & Auto Polling
@@ -278,6 +311,11 @@ export default function DoctorDashboard() {
         setQueueSession(data.queue_session || null);
         setCurrentServing(data.current_serving || null);
         setTodayAppts(data.appointments || []);
+      } else if (res.status === 403) {
+        const data = await res.json().catch(() => null);
+        if (data?.message) {
+          setQueueError(data.message);
+        }
       }
     } catch (err) {
       console.error("Queue fetch error:", err);
@@ -985,7 +1023,19 @@ export default function DoctorDashboard() {
             <div>
               <div className="inline-flex items-center gap-1.5 sm:gap-2 rounded-full bg-white/10 px-2.5 sm:px-3 py-1 text-[11px] sm:text-xs font-semibold text-teal-100 backdrop-blur-xs mb-2 sm:mb-3">
                 <IconCrossMed className="w-3.5 h-3.5 text-teal-300" />
-                <span>Verified Outpatient Medical Practice</span>
+                <span>
+                  {verificationSummary?.verification_status === "approved"
+                    ? "PMDC Verified Outpatient Medical Practice"
+                    : verificationSummary?.verification_status === "under_review"
+                    ? "PMDC Verification Under Review"
+                    : verificationSummary?.verification_status === "rejected"
+                    ? "PMDC Verification Needs Corrections"
+                    : verificationSummary?.verification_status === "suspended"
+                    ? "Practice Suspended — Verification Required"
+                    : verificationSummary
+                    ? "PMDC Verification Pending"
+                    : "Outpatient Medical Practice"}
+                </span>
               </div>
               <h1 className="text-xl sm:text-3xl font-extrabold tracking-tight break-words">
                 Welcome, Dr. {doctorName}
@@ -1009,6 +1059,71 @@ export default function DoctorDashboard() {
             </div>
           </div>
         </div>
+
+        {/* PMDC Verification Status Alert Banner */}
+        {verificationSummary && verificationSummary.verification_status !== "approved" && (
+          <div
+            className={`rounded-2xl border p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 shadow-2xs ${
+              verificationSummary.verification_status === "rejected" || verificationSummary.verification_status === "suspended"
+                ? "border-rose-200 bg-rose-50 text-rose-900"
+                : verificationSummary.verification_status === "under_review"
+                ? "border-sky-200 bg-sky-50 text-sky-900"
+                : "border-amber-200 bg-amber-50 text-amber-900"
+            }`}
+          >
+            <div className="space-y-1 min-w-0">
+              <p className="text-sm font-extrabold">
+                {verificationSummary.verification_status === "rejected"
+                  ? "PMDC Verification Rejected — Action Required"
+                  : verificationSummary.verification_status === "suspended"
+                  ? "Doctor Profile Suspended — Public Booking Paused"
+                  : verificationSummary.verification_status === "under_review"
+                  ? "Your PMDC Verification Is Under Admin Review"
+                  : "Complete PMDC Verification to Appear in Patient Search"}
+              </p>
+              <p className="text-xs leading-relaxed opacity-90">
+                {verificationSummary.verification_status === "rejected" || verificationSummary.verification_status === "suspended"
+                  ? verificationSummary.rejection_reason ||
+                    verificationSummary.correction_notes ||
+                    "Your profile is currently hidden from patients. Please review your PMDC registration details and upload a valid PMDC certificate."
+                  : "Until admin approval is granted, your profile cannot receive new patient bookings or start live clinic sessions."}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setActiveTab("verification")}
+              className="shrink-0 min-h-[44px] rounded-xl bg-[#0F766E] hover:bg-[#115E59] px-4 py-2.5 text-xs font-bold text-white shadow-2xs transition cursor-pointer"
+            >
+              {verificationSummary.verification_status === "rejected" || verificationSummary.verification_status === "suspended"
+                ? "Fix & Resubmit Verification"
+                : "Open PMDC Verification"}
+            </button>
+          </div>
+        )}
+
+        {verificationSummary &&
+          verificationSummary.verification_status === "approved" &&
+          (verificationSummary.expiry_alert_level === "critical_7d" || verificationSummary.expiry_alert_level === "warning_30d") && (
+            <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 text-amber-900 shadow-2xs">
+              <div className="space-y-1">
+                <p className="text-sm font-extrabold">
+                  {verificationSummary.expiry_alert_level === "critical_7d"
+                    ? `Urgent: PMDC License Expires in ${verificationSummary.days_until_expiry ?? 0} Day(s)`
+                    : `PMDC License Expiring in ${verificationSummary.days_until_expiry ?? 0} Days`}
+                </p>
+                <p className="text-xs leading-relaxed opacity-90">
+                  Expiry date: {verificationSummary.pmdc_expiry_date ? formatDate(verificationSummary.pmdc_expiry_date) : "N/A"}. Update your renewed PMDC certificate and expiry date before it lapses to avoid automatic suspension.
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setActiveTab("verification")}
+                className="shrink-0 min-h-[44px] rounded-xl bg-amber-700 hover:bg-amber-800 px-4 py-2.5 text-xs font-bold text-white shadow-2xs transition cursor-pointer"
+              >
+                Renew PMDC Details
+              </button>
+            </div>
+          )}
 
         {/* ======================================
             Appointment KPI Statistics Cards
@@ -1162,6 +1277,32 @@ export default function DoctorDashboard() {
             >
               <IconUser className="w-4 h-4 shrink-0" />
               <span>My Profile</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab("verification")}
+              className={`pb-3 sm:pb-4 px-3 sm:px-4 text-xs sm:text-sm font-bold border-b-2 transition flex items-center gap-1.5 sm:gap-2 cursor-pointer ${
+                activeTab === "verification"
+                  ? "border-[#0F766E] text-[#0F766E]"
+                  : "border-transparent text-slate-500 hover:text-slate-800"
+              }`}
+            >
+              <svg className="w-4 h-4 shrink-0" fill="none" viewBox="0 0 24 24" stroke="currentColor">
+                <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M9 12l2 2 4-4m5.618-4.016A11.955 11.955 0 0112 2.944a11.955 11.955 0 01-8.618 3.04A12.02 12.02 0 003 9c0 5.591 3.824 10.29 9 11.622 5.176-1.332 9-6.03 9-11.622 0-1.042-.133-2.052-.382-3.016z" />
+              </svg>
+              <span>PMDC Verification</span>
+              {verificationSummary && verificationSummary.verification_status !== "approved" && (
+                <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-800">
+                  {verificationSummary.verification_status === "under_review"
+                    ? "Review"
+                    : verificationSummary.verification_status === "rejected"
+                    ? "Action"
+                    : verificationSummary.verification_status === "suspended"
+                    ? "Suspended"
+                    : "Pending"}
+                </span>
+              )}
             </button>
 
           </nav>
@@ -1892,6 +2033,22 @@ export default function DoctorDashboard() {
             onProfileUpdated={handleDoctorProfileUpdated}
             onUnauthorized={handleUnauthorized}
             onGoToSchedule={() => setActiveTab("schedule")}
+          />
+        )}
+
+        {/* ======================================
+            TAB 5: PMDC VERIFICATION CENTER
+        ======================================= */}
+        {activeTab === "verification" && (
+          <DoctorVerificationSection
+            onUnauthorized={handleUnauthorized}
+            onStatusChanged={() => {
+              const token = localStorage.getItem("doctorMarkazToken");
+              if (token) {
+                fetchVerificationSummary(token);
+                fetchNotifications();
+              }
+            }}
           />
         )}
 
