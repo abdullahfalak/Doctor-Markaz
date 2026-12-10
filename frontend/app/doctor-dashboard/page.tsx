@@ -3,7 +3,7 @@
 import { useEffect, useState, useCallback, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { API_URL, formatDate, formatTime, getStatusClass, getImageUrl, getQueueStatusBadge } from "@/lib/api";
+import { API_URL, formatDate, formatTime, getStatusClass, getQueueStatusBadge } from "@/lib/api";
 import { NotificationBell } from "@/components/NotificationBell";
 import { RescheduleModal } from "@/components/RescheduleModal";
 import { DoctorProfileSection } from "@/components/DoctorProfileSection";
@@ -223,8 +223,14 @@ export default function DoctorDashboard() {
   } = useNotifications(isDoctorAuthed);
 
   // ==========================================
-  // Authentication
+  // Authentication & Initial Data Loaders
   // ==========================================
+
+  const handleUnauthorized = useCallback(() => {
+    localStorage.removeItem("doctorMarkazToken");
+    localStorage.removeItem("doctorMarkazUser");
+    router.push("/login");
+  }, [router]);
 
   const fetchVerificationSummary = useCallback(
     async (token: string) => {
@@ -233,9 +239,7 @@ export default function DoctorDashboard() {
           headers: { Authorization: `Bearer ${token}` },
         });
         if (res.status === 401) {
-          localStorage.removeItem("doctorMarkazToken");
-          localStorage.removeItem("doctorMarkazUser");
-          router.push("/login");
+          handleUnauthorized();
           return;
         }
         if (res.ok) {
@@ -246,7 +250,138 @@ export default function DoctorDashboard() {
         console.error("Verification summary fetch error:", err);
       }
     },
-    [router]
+    [handleUnauthorized]
+  );
+
+  const fetchTodayQueue = useCallback(
+    async (token: string) => {
+      try {
+        setLoadingQueue(true);
+        const res = await fetch(`${API_URL}/api/doctor/queue/today`, {
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        if (res.status === 401) {
+          handleUnauthorized();
+          return;
+        }
+        if (res.ok) {
+          const data = await res.json();
+          setQueueSession(data.queue_session || null);
+          setCurrentServing(data.current_serving || null);
+          setTodayAppts(data.appointments || []);
+        } else if (res.status === 403) {
+          const data = await res.json().catch(() => null);
+          if (data?.message) {
+            setQueueError(data.message);
+          }
+        }
+      } catch (err) {
+        console.error("Queue fetch error:", err);
+      } finally {
+        setLoadingQueue(false);
+      }
+    },
+    [handleUnauthorized]
+  );
+
+  const fetchAppointments = useCallback(
+    async (token: string) => {
+      try {
+        setLoading(true);
+        setError("");
+
+        const response = await fetch(`${API_URL}/api/doctor/appointments`, {
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
+        });
+
+        const data = await response.json();
+
+        if (response.status === 401) {
+          handleUnauthorized();
+          return;
+        }
+
+        if (!response.ok) {
+          setError(data.message || "Failed to load appointments");
+          return;
+        }
+
+        setAppointments(data.appointments || []);
+        setVideoFeatureEnabled(Boolean(data.video_feature_enabled));
+      } catch (err) {
+        console.error("Fetch appointments error:", err);
+        setError("Unable to connect to server.");
+      } finally {
+        setLoading(false);
+      }
+    },
+    [handleUnauthorized]
+  );
+
+  const fetchAvailability = useCallback(
+    async (token: string) => {
+      try {
+        setLoadingSchedule(true);
+        setScheduleError("");
+
+        const response = await fetch(`${API_URL}/api/doctor/availability`, {
+          headers: {
+            Authorization: `Bearer ${token}`,
+          },
+        });
+
+        const data = await response.json();
+
+        if (response.status === 401) {
+          handleUnauthorized();
+          return;
+        }
+
+        if (!response.ok) {
+          setScheduleError(data.message || "Failed to load schedule");
+          return;
+        }
+
+        const savedAvailability: Availability[] = data.availability || [];
+
+        const completeSchedule: Availability[] = days.map((day) => {
+          const existing = savedAvailability.find(
+            (item) => item.day_of_week === day.value
+          );
+
+          if (existing) {
+            return {
+              ...existing,
+              day_of_week: day.value,
+              start_time: existing.start_time
+                ? existing.start_time.slice(0, 5)
+                : "09:00",
+              end_time: existing.end_time
+                ? existing.end_time.slice(0, 5)
+                : "17:00",
+              is_available: existing.is_available,
+            };
+          }
+
+          return {
+            day_of_week: day.value,
+            start_time: "09:00",
+            end_time: "17:00",
+            is_available: false,
+          };
+        });
+
+        setAvailability(completeSchedule);
+      } catch (err) {
+        console.error("Fetch availability error:", err);
+        setScheduleError("Unable to connect to server.");
+      } finally {
+        setLoadingSchedule(false);
+      }
+    },
+    [handleUnauthorized]
   );
 
   useEffect(() => {
@@ -266,22 +401,24 @@ export default function DoctorDashboard() {
         return;
       }
 
-      if (user.name) {
-        setDoctorName(user.name);
-      }
+      const requestedTab =
+        typeof window !== "undefined"
+          ? new URLSearchParams(window.location.search).get("tab")
+          : null;
 
-      if (typeof window !== "undefined") {
-        const requestedTab = new URLSearchParams(window.location.search).get("tab");
-        if (requestedTab === "verification") {
-          queueMicrotask(() => setActiveTab("verification"));
+      void Promise.resolve().then(() => {
+        if (user.name) {
+          setDoctorName(user.name);
         }
-      }
-
-      setIsDoctorAuthed(true);
-      fetchAppointments(token);
-      fetchAvailability(token);
-      fetchTodayQueue(token);
-      void Promise.resolve().then(() => fetchVerificationSummary(token));
+        if (requestedTab === "verification") {
+          setActiveTab("verification");
+        }
+        setIsDoctorAuthed(true);
+        void fetchAppointments(token);
+        void fetchAvailability(token);
+        void fetchTodayQueue(token);
+        void fetchVerificationSummary(token);
+      });
     } catch (err) {
       console.error(err);
 
@@ -290,39 +427,7 @@ export default function DoctorDashboard() {
 
       router.push("/login");
     }
-  }, [router, fetchVerificationSummary]);
-
-  // ==========================================
-  // Fetch Today's Queue & Auto Polling
-  // ==========================================
-
-  const fetchTodayQueue = useCallback(async (token: string) => {
-    try {
-      setLoadingQueue(true);
-      const res = await fetch(`${API_URL}/api/doctor/queue/today`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      if (res.status === 401) {
-        handleUnauthorized();
-        return;
-      }
-      if (res.ok) {
-        const data = await res.json();
-        setQueueSession(data.queue_session || null);
-        setCurrentServing(data.current_serving || null);
-        setTodayAppts(data.appointments || []);
-      } else if (res.status === 403) {
-        const data = await res.json().catch(() => null);
-        if (data?.message) {
-          setQueueError(data.message);
-        }
-      }
-    } catch (err) {
-      console.error("Queue fetch error:", err);
-    } finally {
-      setLoadingQueue(false);
-    }
-  }, []);
+  }, [router, fetchAppointments, fetchAvailability, fetchTodayQueue, fetchVerificationSummary]);
 
   useEffect(() => {
     const token = localStorage.getItem("doctorMarkazToken");
@@ -515,12 +620,6 @@ export default function DoctorDashboard() {
     router.push("/login");
   };
 
-  const handleUnauthorized = useCallback(() => {
-    localStorage.removeItem("doctorMarkazToken");
-    localStorage.removeItem("doctorMarkazUser");
-    router.push("/login");
-  }, [router]);
-
   const handleDoctorProfileUpdated = useCallback((updatedName: string, newToken?: string) => {
     if (updatedName) {
       setDoctorName(updatedName);
@@ -536,114 +635,6 @@ export default function DoctorDashboard() {
       localStorage.setItem("doctorMarkazToken", newToken);
     }
   }, []);
-
-  // ==========================================
-  // Get Doctor Appointments
-  // ==========================================
-
-  const fetchAppointments = async (token: string) => {
-    try {
-      setLoading(true);
-      setError("");
-
-      const response = await fetch(
-        `${API_URL}/api/doctor/appointments`,
-        {
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        }
-      );
-
-      const data = await response.json();
-
-      if (response.status === 401) {
-        handleUnauthorized();
-        return;
-      }
-
-      if (!response.ok) {
-        setError(data.message || "Failed to load appointments");
-        return;
-      }
-
-      setAppointments(data.appointments || []);
-      setVideoFeatureEnabled(Boolean(data.video_feature_enabled));
-    } catch (err) {
-      console.error("Fetch appointments error:", err);
-      setError("Unable to connect to server.");
-    } finally {
-      setLoading(false);
-    }
-  };
-
-  // ==========================================
-  // Get Doctor Availability
-  // ==========================================
-
-  const fetchAvailability = async (token: string) => {
-    try {
-      setLoadingSchedule(true);
-      setScheduleError("");
-
-      const response = await fetch(
-        `${API_URL}/api/doctor/availability`,
-        {
-          headers: {
-            Authorization: `Bearer ${token}`,
-          },
-        }
-      );
-
-      const data = await response.json();
-
-      if (response.status === 401) {
-        handleUnauthorized();
-        return;
-      }
-
-      if (!response.ok) {
-        setScheduleError(data.message || "Failed to load schedule");
-        return;
-      }
-
-      const savedAvailability: Availability[] = data.availability || [];
-
-      const completeSchedule: Availability[] = days.map((day) => {
-        const existing = savedAvailability.find(
-          (item) => item.day_of_week === day.value
-        );
-
-        if (existing) {
-          return {
-            ...existing,
-            day_of_week: day.value,
-            start_time: existing.start_time
-              ? existing.start_time.slice(0, 5)
-              : "09:00",
-            end_time: existing.end_time
-              ? existing.end_time.slice(0, 5)
-              : "17:00",
-            is_available: existing.is_available,
-          };
-        }
-
-        return {
-          day_of_week: day.value,
-          start_time: "09:00",
-          end_time: "17:00",
-          is_available: false,
-        };
-      });
-
-      setAvailability(completeSchedule);
-    } catch (err) {
-      console.error("Fetch availability error:", err);
-      setScheduleError("Unable to connect to server.");
-    } finally {
-      setLoadingSchedule(false);
-    }
-  };
 
   // ==========================================
   // Check if Appointment is in Future (Asia/Karachi)
@@ -1495,7 +1486,7 @@ export default function DoctorDashboard() {
                   </div>
                   <h4 className="text-base font-bold text-[#1E293B]">Clinic session is currently closed</h4>
                   <p className="text-xs text-slate-500 mt-1 max-w-md mx-auto">
-                    When you are ready to begin calling checked-in patients for consultations, click "Start Clinic Session" above.
+                    When you are ready to begin calling checked-in patients for consultations, click &ldquo;Start Clinic Session&rdquo; above.
                   </p>
                 </div>
               )}

@@ -83,32 +83,44 @@ export function PatientProfileSection({
   const [passwordError, setPasswordError] = useState("");
   const [passwordSuccess, setPasswordSuccess] = useState("");
 
-  const fetchProfile = useCallback(async () => {
+  const requestProfileData = useCallback(async () => {
     const token = localStorage.getItem("doctorMarkazToken");
     if (!token) {
-      onUnauthorized();
-      return;
+      return { unauthorized: true as const };
     }
 
     try {
-      setLoadingProfile(true);
-      setLoadError("");
       const res = await fetch(`${API_URL}/api/patient/profile`, {
         headers: { Authorization: `Bearer ${token}` },
       });
 
       if (res.status === 401) {
-        onUnauthorized();
-        return;
+        return { unauthorized: true as const };
       }
 
       const data = await res.json();
       if (!res.ok || !data.success) {
-        setLoadError(data.message || "Failed to load profile information.");
-        return;
+        return {
+          unauthorized: false as const,
+          error: data.message || "Failed to load profile information.",
+        };
       }
 
-      const p = data.profile;
+      return {
+        unauthorized: false as const,
+        error: "",
+        profile: data.profile,
+      };
+    } catch {
+      return {
+        unauthorized: false as const,
+        error: "Unable to connect to server to load your profile.",
+      };
+    }
+  }, []);
+
+  const applyLoadedProfile = useCallback(
+    (p: PatientProfileUser & { date_of_birth?: string | null; gender?: string | null; address?: string | null }) => {
       const formattedDob = p.date_of_birth ? String(p.date_of_birth).slice(0, 10) : "";
       setName(p.name || "");
       setEmail(p.email || "");
@@ -127,16 +139,48 @@ export function PatientProfileSection({
         },
         undefined
       );
-    } catch {
-      setLoadError("Unable to connect to server to load your profile.");
-    } finally {
+    },
+    [onProfileUpdated]
+  );
+
+  const fetchProfile = useCallback(async () => {
+    setLoadingProfile(true);
+    setLoadError("");
+    const result = await requestProfileData();
+    if (result.unauthorized) {
       setLoadingProfile(false);
+      onUnauthorized();
+      return;
     }
-  }, [onUnauthorized, onProfileUpdated]);
+    if (result.error || !result.profile) {
+      setLoadError(result.error || "Failed to load profile information.");
+    } else {
+      applyLoadedProfile(result.profile);
+    }
+    setLoadingProfile(false);
+  }, [requestProfileData, applyLoadedProfile, onUnauthorized]);
 
   useEffect(() => {
-    fetchProfile();
-  }, [fetchProfile]);
+    let active = true;
+    void requestProfileData().then((result) => {
+      if (!active) return;
+      if (result.unauthorized) {
+        setLoadingProfile(false);
+        onUnauthorized();
+        return;
+      }
+      if (result.error || !result.profile) {
+        setLoadError(result.error || "Failed to load profile information.");
+      } else {
+        setLoadError("");
+        applyLoadedProfile(result.profile);
+      }
+      setLoadingProfile(false);
+    });
+    return () => {
+      active = false;
+    };
+  }, [requestProfileData, applyLoadedProfile, onUnauthorized]);
 
   const handleSaveProfile = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();

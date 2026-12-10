@@ -62,6 +62,7 @@ function loadServerAgainstDisposablePool(disposablePool) {
   process.env.DISABLE_SERVER_LISTEN = "true";
   process.env.JWT_SECRET = TEST_JWT_SECRET;
   process.env.CRON_SECRET = TEST_CRON_SECRET;
+  process.env.VIDEO_CONSULTATION_ENABLED = "true";
   process.env.NODE_ENV = "test";
   delete process.env.FORCE_CLOUDINARY_PRIVATE;
   delete process.env.CLOUDINARY_ALLOW_PRIVATE_PDF;
@@ -452,6 +453,7 @@ test("Phase 1B End-to-End Integration Suite on Disposable Local PostgreSQL", asy
       consultation_started_at TIMESTAMPTZ,
       consultation_completed_at TIMESTAMPTZ,
       reason TEXT,
+      guest_name TEXT,
       consultation_mode TEXT NOT NULL DEFAULT 'in_person',
       video_room_id TEXT,
       video_call_status TEXT DEFAULT 'not_started',
@@ -1001,4 +1003,300 @@ test("Phase 1B End-to-End Integration Suite on Disposable Local PostgreSQL", asy
     assert.equal(auditLogs.rows.length, 1);
     assert.equal(auditLogs.rows[0].actor_role, "system_cron");
   });
+
+  await t.test("6. PUT /api/doctor/profile requires both is_verified=TRUE and verification_status='approved' before enabling video", async () => {
+    const profilePayload = {
+      name: "Dr. Sana Tariq",
+      specialization_id: 1,
+      area_id: 1,
+      qualification: "MBBS, FCPS (Cardiology)",
+      experience: 7,
+      consultation_fee: 2200,
+      clinic_name: "Peshawar Heart Center",
+      address: "Sector K, Phase 3, Hayatabad",
+      bio: "Cardiologist",
+      supports_video: true,
+    };
+
+    // Unverified doctor (is_verified=FALSE, verification_status='pending') cannot enable video (403)
+    await testPool.query(
+      `UPDATE doctors SET is_verified = FALSE, verification_status = 'pending', supports_video = FALSE WHERE id = $1`,
+      [newDoctorId]
+    );
+    const unverifiedRes = await apiJson(baseUrl, "/api/doctor/profile", {
+      method: "PUT",
+      token: newDoctorToken,
+      body: profilePayload,
+    });
+    assert.equal(unverifiedRes.status, 403);
+    assert.match(unverifiedRes.data.message, /PMDC-verified/i);
+
+    // Simulate legacy flag mismatch: is_verified=TRUE while verification_status='pending'
+    await testPool.query(
+      `UPDATE doctors SET is_verified = TRUE, verification_status = 'pending', supports_video = FALSE WHERE id = $1`,
+      [newDoctorId]
+    );
+
+    const mismatchRes = await apiJson(baseUrl, "/api/doctor/profile", {
+      method: "PUT",
+      token: newDoctorToken,
+      body: profilePayload,
+    });
+    assert.equal(mismatchRes.status, 403);
+    assert.match(mismatchRes.data.message, /PMDC-verified/i);
+
+    // Approve doctor -> both is_verified=TRUE AND verification_status='approved' -> allowed
+    await testPool.query(
+      `UPDATE doctors SET is_verified = TRUE, verification_status = 'approved' WHERE id = $1`,
+      [newDoctorId]
+    );
+
+    const okRes = await apiJson(baseUrl, "/api/doctor/profile", {
+      method: "PUT",
+      token: newDoctorToken,
+      body: profilePayload,
+    });
+    assert.equal(okRes.status, 200);
+    assert.equal(okRes.data.profile.supports_video, true);
+
+    // Missing/null verification_status SQL fallback protects is_verified=FALSE and allows legacy is_verified=TRUE
+    const nullFallback = await testPool.query(
+      `SELECT
+         COALESCE(NULL::text, CASE WHEN FALSE THEN 'approved' ELSE 'pending' END) AS unverified_status,
+         COALESCE(NULL::text, CASE WHEN TRUE THEN 'approved' ELSE 'pending' END) AS legacy_verified_status`
+    );
+    assert.equal(nullFallback.rows[0].unverified_status, "pending");
+    assert.equal(nullFallback.rows[0].legacy_verified_status, "approved");
+  });
+
+  await t.test("7. Notification read/read-all ownership denial & /api/cron/appointment-reminders auth + deduplication", async () => {
+    // Seed a second patient user so cross-user notification access & read-all isolation are proven
+    await testPool.query(
+      `INSERT INTO users (id, name, email, phone, password, role)
+       VALUES (20, 'Patient Two', 'patient2@markaz.pk', '03000000020', $1, 'patient')`,
+      [pwHash]
+    );
+    await testPool.query(`INSERT INTO patients (id, user_id) VALUES (20, 20)`);
+    const patientTwoToken = jwt.sign(
+      { id: 20, name: "Patient Two", role: "patient" },
+      TEST_JWT_SECRET,
+      { expiresIn: "1h" }
+    );
+    const invalidRoleToken = jwt.sign(
+      { id: 20, name: "Staff User", role: "staff" },
+      TEST_JWT_SECRET,
+      { expiresIn: "1h" }
+    );
+
+    // Insert unread notifications for Patient Zero (id=2) and Patient Two (id=20)
+    const p1Notif1 = await testPool.query(
+      `INSERT INTO notifications (user_id, type, title, message, is_read)
+       VALUES (2, 'general', 'P1 Notice 1', 'First notice for P1', FALSE)
+       RETURNING id`
+    );
+    const p1Notif2 = await testPool.query(
+      `INSERT INTO notifications (user_id, type, title, message, is_read)
+       VALUES (2, 'general', 'P1 Notice 2', 'Second notice for P1', FALSE)
+       RETURNING id`
+    );
+    const p2Notif = await testPool.query(
+      `INSERT INTO notifications (user_id, type, title, message, is_read)
+       VALUES (20, 'general', 'P2 Notice 1', 'Notice for P2', FALSE)
+       RETURNING id`
+    );
+    const p1Id1 = p1Notif1.rows[0].id;
+    const p1Id2 = p1Notif2.rows[0].id;
+    const p2Id = p2Notif.rows[0].id;
+
+    // Unauthorized read-all rejected (401)
+    assert.equal((await apiJson(baseUrl, "/api/notifications/read-all", { method: "PATCH" })).status, 401);
+
+    // Cross-user mark-one-read denied (404), row untouched
+    const crossRead = await apiJson(baseUrl, `/api/notifications/${p1Id1}/read`, {
+      method: "PATCH",
+      token: patientTwoToken,
+    });
+    assert.equal(crossRead.status, 404);
+    assert.equal(
+      (await testPool.query(`SELECT is_read FROM notifications WHERE id = $1`, [p1Id1])).rows[0].is_read,
+      false
+    );
+
+    // Nonexistent notification returns 404
+    const missingRead = await apiJson(baseUrl, "/api/notifications/999999/read", {
+      method: "PATCH",
+      token: patientToken,
+    });
+    assert.equal(missingRead.status, 404);
+
+    // Admin and invalid roles denied on patient/doctor notification endpoints (403)
+    const adminRead = await apiJson(baseUrl, `/api/notifications/${p1Id1}/read`, {
+      method: "PATCH",
+      token: adminToken,
+    });
+    assert.equal(adminRead.status, 403);
+    const staffRead = await apiJson(baseUrl, `/api/notifications/${p1Id1}/read`, {
+      method: "PATCH",
+      token: invalidRoleToken,
+    });
+    assert.equal(staffRead.status, 403);
+
+    // Owner marks one read (200)
+    const ownerRead = await apiJson(baseUrl, `/api/notifications/${p1Id1}/read`, {
+      method: "PATCH",
+      token: patientToken,
+    });
+    assert.equal(ownerRead.status, 200);
+    assert.equal(ownerRead.data.notification.is_read, true);
+
+    // Patient Zero marks all remaining read (200) -> P1 Notice 2 read, P2 Notice 1 STILL unread
+    const readAll = await apiJson(baseUrl, "/api/notifications/read-all", {
+      method: "PATCH",
+      token: patientToken,
+    });
+    assert.equal(readAll.status, 200);
+    assert.equal(readAll.data.unread_count, 0);
+
+    const p1Check = await testPool.query(`SELECT is_read FROM notifications WHERE id = $1`, [p1Id2]);
+    const p2Check = await testPool.query(`SELECT is_read FROM notifications WHERE id = $1`, [p2Id]);
+    assert.equal(p1Check.rows[0].is_read, true);
+    assert.equal(p2Check.rows[0].is_read, false);
+
+    // Clear prior notifications before cron reminder eligibility test
+    await testPool.query(`DELETE FROM notifications`);
+
+    // Seed eligible 24h (3h ahead) & 1h (30m ahead) confirmed appointments + ineligible rows in Asia/Karachi
+    await testPool.query(
+      `INSERT INTO appointments (patient_id, doctor_id, appointment_date, appointment_time, status, queue_status, token_number)
+       VALUES
+         (
+           1, 1,
+           ((NOW() + INTERVAL '3 hours') AT TIME ZONE 'Asia/Karachi')::date,
+           TO_CHAR((NOW() + INTERVAL '3 hours') AT TIME ZONE 'Asia/Karachi', 'HH24:MI:00')::time,
+           'confirmed', 'booked', '1'
+         ),
+         (
+           1, 1,
+           ((NOW() + INTERVAL '30 minutes') AT TIME ZONE 'Asia/Karachi')::date,
+           TO_CHAR((NOW() + INTERVAL '30 minutes') AT TIME ZONE 'Asia/Karachi', 'HH24:MI:00')::time,
+           'confirmed', 'booked', '2'
+         ),
+         (
+           1, 1,
+           ((NOW() + INTERVAL '4 hours') AT TIME ZONE 'Asia/Karachi')::date,
+           TO_CHAR((NOW() + INTERVAL '4 hours') AT TIME ZONE 'Asia/Karachi', 'HH24:MI:00')::time,
+           'pending', 'booked', '3'
+         ),
+         (
+           1, 1,
+           ((NOW() + INTERVAL '5 hours') AT TIME ZONE 'Asia/Karachi')::date,
+           TO_CHAR((NOW() + INTERVAL '5 hours') AT TIME ZONE 'Asia/Karachi', 'HH24:MI:00')::time,
+           'confirmed', 'cancelled', '4'
+         ),
+         (
+           1, 1,
+           ((NOW() + INTERVAL '26 hours') AT TIME ZONE 'Asia/Karachi')::date,
+           TO_CHAR((NOW() + INTERVAL '26 hours') AT TIME ZONE 'Asia/Karachi', 'HH24:MI:00')::time,
+           'confirmed', 'booked', '5'
+         )`
+    );
+
+    // Cron auth rejection (GET & POST without/wrong secret -> 401)
+    assert.equal((await apiJson(baseUrl, "/api/cron/appointment-reminders")).status, 401);
+    assert.equal(
+      (
+        await apiJson(baseUrl, "/api/cron/appointment-reminders", {
+          method: "POST",
+          headers: { Authorization: "Bearer wrong-cron-secret" },
+        })
+      ).status,
+      401
+    );
+
+    // First valid POST cron creates exactly 2 reminders (one 24h, one 1h); skips pending/cancelled/>24h rows
+    const remRun1 = await apiJson(baseUrl, "/api/cron/appointment-reminders", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${TEST_CRON_SECRET}` },
+    });
+    assert.equal(remRun1.status, 200);
+    assert.equal(remRun1.data.reminders_created, 2);
+    assert.equal(remRun1.data.reminders.some((r) => r.type === "reminder_24h"), true);
+    assert.equal(remRun1.data.reminders.some((r) => r.type === "reminder_1h"), true);
+
+    // Second valid GET cron is idempotent / deduplicated (0 new reminders)
+    const remRun2 = await apiJson(baseUrl, "/api/cron/appointment-reminders", {
+      method: "GET",
+      headers: { Authorization: `Bearer ${TEST_CRON_SECRET}` },
+    });
+    assert.equal(remRun2.status, 200);
+    assert.equal(remRun2.data.reminders_created, 0);
+  });
+});
+
+test("PUT /api/doctor/profile handles missing or null verification_status safely in route guard", async () => {
+  let mockVerificationStatus = null;
+  let mockIsVerified = true;
+
+  const mockPool = {
+    on() {},
+    async query() {
+      return { rows: [] };
+    },
+    async connect() {
+      return {
+        async query(sql) {
+          const s = String(sql).trim();
+          if (s === "BEGIN" || s === "ROLLBACK" || s === "COMMIT") return { rows: [] };
+          if (s.includes("FROM public.doctors doc")) {
+            return {
+              rows: [
+                {
+                  id: 99,
+                  user_id: 99,
+                  is_verified: mockIsVerified,
+                  verification_status: mockVerificationStatus,
+                },
+              ],
+            };
+          }
+          return { rows: [] };
+        },
+        release() {},
+      };
+    },
+  };
+
+  const { app } = loadServerAgainstDisposablePool(mockPool);
+  const server = http.createServer(app);
+  await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
+  const addr = server.address();
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  const docToken = jwt.sign({ id: 99, name: "Doc Null", role: "doctor" }, TEST_JWT_SECRET, { expiresIn: "1h" });
+
+  try {
+    const body = {
+      name: "Dr. Null Status",
+      specialization_id: 1,
+      area_id: 1,
+      qualification: "MBBS",
+      experience: 5,
+      consultation_fee: 1500,
+      clinic_name: "Test Clinic",
+      address: "Hayatabad",
+      bio: "Test",
+      supports_video: true,
+    };
+
+    mockIsVerified = true;
+    mockVerificationStatus = null;
+    const nullRes = await apiJson(baseUrl, "/api/doctor/profile", { method: "PUT", token: docToken, body });
+    assert.equal(nullRes.status, 403);
+
+    mockIsVerified = false;
+    mockVerificationStatus = undefined;
+    const undefRes = await apiJson(baseUrl, "/api/doctor/profile", { method: "PUT", token: docToken, body });
+    assert.equal(undefRes.status, 403);
+  } finally {
+    await new Promise((resolve) => server.close(resolve));
+  }
 });

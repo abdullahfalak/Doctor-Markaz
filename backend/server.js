@@ -5868,7 +5868,8 @@ app.put("/api/doctor/profile", authenticateToken, ensureDoctorRole, async (req, 
     await client.query("BEGIN");
 
     const existingDocRes = await client.query(
-      `SELECT doc.id, doc.user_id, doc.is_verified
+      `SELECT doc.id, doc.user_id, doc.is_verified,
+              COALESCE(doc.verification_status, CASE WHEN doc.is_verified THEN 'approved' ELSE 'pending' END) AS verification_status
        FROM public.doctors doc
        JOIN public.users u ON doc.user_id = u.id
        WHERE doc.user_id = $1 AND u.role = 'doctor'
@@ -5892,7 +5893,10 @@ app.put("/api/doctor/profile", authenticateToken, ensureDoctorRole, async (req, 
           message: "Online Video Consultations are currently disabled on this deployment.",
         });
       }
-      if (!existingDocRes.rows[0].is_verified) {
+      if (
+        !existingDocRes.rows[0].is_verified ||
+        existingDocRes.rows[0].verification_status !== VERIFICATION_STATUSES.APPROVED
+      ) {
         await client.query("ROLLBACK");
         return res.status(403).json({
           success: false,

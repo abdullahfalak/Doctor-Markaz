@@ -1,6 +1,7 @@
 
 "use client";
 
+import Image from "next/image";
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
@@ -258,6 +259,34 @@ export default function AdminDashboard() {
     }
   }, [getToken, router]);
 
+  const loadSpecializations = useCallback(async () => {
+    const token = getToken();
+    if (!token) return;
+    try {
+      const res = await fetch(`${API_URL}/api/admin/specializations`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (res.ok) setSpecList(data.specializations || []);
+    } catch (err) {
+      console.error("Load specializations error:", err);
+    }
+  }, [getToken]);
+
+  const loadAreas = useCallback(async () => {
+    const token = getToken();
+    if (!token) return;
+    try {
+      const res = await fetch(`${API_URL}/api/admin/areas`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (res.ok) setAreaList(data.areas || []);
+    } catch (err) {
+      console.error("Load areas error:", err);
+    }
+  }, [getToken]);
+
   useEffect(() => {
     const userData = localStorage.getItem("doctorMarkazUser");
 
@@ -276,15 +305,17 @@ export default function AdminDashboard() {
         return;
       }
 
-      void loadDashboard();
-      void loadDoctorFormData();
-      void loadSpecializations();
-      void loadAreas();
+      void Promise.resolve().then(() => {
+        void loadDashboard();
+        void loadDoctorFormData();
+        void loadSpecializations();
+        void loadAreas();
+      });
     } catch (error) {
       console.error("Admin session error:", error);
       router.push("/login");
     }
-  }, [router, loadDashboard, loadDoctorFormData]);
+  }, [router, loadDashboard, loadDoctorFormData, loadSpecializations, loadAreas]);
 
   const handleDoctorInput = (
     e: React.ChangeEvent<
@@ -646,20 +677,6 @@ export default function AdminDashboard() {
   // SPECIALIZATION MANAGEMENT
   // ═══════════════════════════════════════════════════════════
 
-  const loadSpecializations = useCallback(async () => {
-    const token = getToken();
-    if (!token) return;
-    try {
-      const res = await fetch(`${API_URL}/api/admin/specializations`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const data = await res.json();
-      if (res.ok) setSpecList(data.specializations || []);
-    } catch (err) {
-      console.error("Load specializations error:", err);
-    }
-  }, [getToken]);
-
   const addSpecialization = async () => {
     const token = getToken();
     if (!token) return;
@@ -772,20 +789,6 @@ export default function AdminDashboard() {
   // ═══════════════════════════════════════════════════════════
   // AREA MANAGEMENT
   // ═══════════════════════════════════════════════════════════
-
-  const loadAreas = useCallback(async () => {
-    const token = getToken();
-    if (!token) return;
-    try {
-      const res = await fetch(`${API_URL}/api/admin/areas`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const data = await res.json();
-      if (res.ok) setAreaList(data.areas || []);
-    } catch (err) {
-      console.error("Load areas error:", err);
-    }
-  }, [getToken]);
 
   const addArea = async () => {
     const token = getToken();
@@ -1174,9 +1177,12 @@ export default function AdminDashboard() {
                       <td className="px-4 sm:px-6 py-3.5">
                         <div className="flex items-center gap-3">
                           {getImageUrl(doctor.profile_image) ? (
-                            <img
+                            <Image
                               src={getImageUrl(doctor.profile_image)!}
                               alt={doctor.name}
+                              width={40}
+                              height={40}
+                              unoptimized
                               className="h-10 w-10 rounded-full border border-teal-200/60 object-cover shrink-0"
                             />
                           ) : (
@@ -2040,9 +2046,12 @@ export default function AdminDashboard() {
                   <div className="rounded-2xl border-2 border-dashed border-slate-200 bg-slate-50/70 p-4 sm:p-5">
                     <div className="flex flex-col items-center gap-4 sm:gap-5 md:flex-row">
                       {imagePreview ? (
-                        <img
+                        <Image
                           src={imagePreview}
                           alt="Doctor preview"
+                          width={112}
+                          height={112}
+                          unoptimized
                           className="h-28 w-28 rounded-2xl border-2 border-white object-cover shadow-sm shrink-0"
                         />
                       ) : (
