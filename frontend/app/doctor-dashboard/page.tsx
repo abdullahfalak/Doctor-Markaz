@@ -3,12 +3,32 @@
 import { useEffect, useState, useCallback, useMemo } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
-import { API_URL, formatDate, formatTime, getStatusClass, getQueueStatusBadge } from "@/lib/api";
-import { NotificationBell } from "@/components/NotificationBell";
+import {
+  API_URL,
+  formatDate,
+  formatPktTimestampTime,
+  formatTime,
+  getQueueStatusBadge,
+  getStatusClass,
+  getTodayString,
+} from "@/lib/api";
+import { NotificationBell, type NotificationItem } from "@/components/NotificationBell";
 import { RescheduleModal } from "@/components/RescheduleModal";
 import { DoctorProfileSection } from "@/components/DoctorProfileSection";
 import { DoctorVerificationSection, type VerificationStatusSummary } from "@/components/DoctorVerificationSection";
+import DoctorPaymentsSection from "@/components/DoctorPaymentsSection";
 import { useNotifications } from "@/lib/useNotifications";
+
+type VideoJoinEligibility = {
+  eligible: boolean;
+  code: string;
+  message: string;
+  joinWindow?: {
+    windowStartPkt?: string;
+    windowEndPkt?: string;
+    minutesUntilOpen?: number;
+  } | null;
+};
 
 type Appointment = {
   id: number;
@@ -26,9 +46,76 @@ type Appointment = {
   is_future?: boolean;
   consultation_mode?: string;
   video_call_status?: string;
+  consultation_lifecycle?: string | null;
   video_started_at?: string | null;
   video_ended_at?: string | null;
+  video_patient_waiting_at?: string | null;
+  video_doctor_ready_at?: string | null;
+  video_join_eligibility?: VideoJoinEligibility;
 };
+
+function getDoctorVideoActionState(
+  appointment: Appointment,
+  videoFeatureEnabled: boolean
+) {
+  const isOnlineVideo = appointment.consultation_mode === "online_video";
+  if (!isOnlineVideo) {
+    return {
+      isOnlineVideo: false,
+      canJoin: false,
+      buttonLabel: "",
+      reasonText: "",
+    };
+  }
+
+  const videoStatus = appointment.video_call_status || "not_started";
+  const lifecycle = appointment.consultation_lifecycle || "";
+  const eligibility = appointment.video_join_eligibility;
+
+  const canJoin =
+    videoFeatureEnabled &&
+    appointment.status === "confirmed" &&
+    videoStatus !== "ended" &&
+    videoStatus !== "completed" &&
+    (eligibility ? eligibility.eligible : true);
+
+  let buttonLabel = "Join Video Consultation";
+  if (
+    Boolean(appointment.video_patient_waiting_at) &&
+    videoStatus !== "in_progress" &&
+    lifecycle !== "in_consultation"
+  ) {
+    buttonLabel = "Admit Waiting Patient";
+  }
+
+  let reasonText = "";
+  if (!canJoin) {
+    if (!videoFeatureEnabled) {
+      reasonText = "Video disabled in backend config";
+    } else if (appointment.status === "pending") {
+      reasonText = "Confirm appointment to unlock video call";
+    } else if (appointment.status === "cancelled") {
+      reasonText = "Appointment cancelled — video closed";
+    } else if (
+      appointment.status === "completed" ||
+      videoStatus === "ended" ||
+      videoStatus === "completed"
+    ) {
+      reasonText = "Video consultation ended";
+    } else if (eligibility && !eligibility.eligible) {
+      reasonText = eligibility.message;
+    } else {
+      reasonText = "Video room currently unavailable";
+    }
+  }
+
+  return {
+    isOnlineVideo: true,
+    canJoin,
+    buttonLabel,
+    reasonText,
+  };
+}
 
 type QueueSession = {
   id?: number;
@@ -190,6 +277,15 @@ export default function DoctorDashboard() {
   const [scheduleMessage, setScheduleMessage] = useState("");
   const [scheduleError, setScheduleError] = useState("");
 
+  // Doctor Availability Controls (Accepting New Appointments + Avg Consultation Time)
+  const [acceptingAppointments, setAcceptingAppointments] = useState(true);
+  const [savedAcceptingAppointments, setSavedAcceptingAppointments] = useState(true);
+  const [avgConsultationMinutes, setAvgConsultationMinutes] = useState("15");
+  const [savedAvgConsultationMinutes, setSavedAvgConsultationMinutes] = useState(15);
+  const [savingAvailabilitySettings, setSavingAvailabilitySettings] = useState(false);
+  const [availabilitySettingsMessage, setAvailabilitySettingsMessage] = useState("");
+  const [availabilitySettingsError, setAvailabilitySettingsError] = useState("");
+
   // Clinic Queue State
   const [queueSession, setQueueSession] = useState<QueueSession | null>(null);
   const [currentServing, setCurrentServing] = useState<Appointment | null>(null);
@@ -199,8 +295,8 @@ export default function DoctorDashboard() {
   const [queueMessage, setQueueMessage] = useState("");
   const [queueError, setQueueError] = useState("");
 
-  // Navigation tab state: "queue" | "appointments" | "schedule" | "profile" | "verification"
-  const [activeTab, setActiveTab] = useState<"queue" | "appointments" | "schedule" | "profile" | "verification">("queue");
+  // Navigation tab state: "queue" | "appointments" | "payments" | "schedule" | "profile" | "verification"
+  const [activeTab, setActiveTab] = useState<"queue" | "appointments" | "payments" | "schedule" | "profile" | "verification">("queue");
   const [verificationSummary, setVerificationSummary] = useState<VerificationStatusSummary | null>(null);
   // Appointments filter: "all" | "pending" | "upcoming" | "completed" | "cancelled"
   const [apptFilter, setApptFilter] = useState<"all" | "pending" | "upcoming" | "completed" | "cancelled">("all");
@@ -212,25 +308,60 @@ export default function DoctorDashboard() {
   const [completingVideoId, setCompletingVideoId] = useState<number | null>(null);
 
   // Role-scoped Doctor Notifications
+  const [highlightedAppointmentId, setHighlightedAppointmentId] = useState<number | null>(null);
   const {
     notifications,
     unreadCount,
+    hasMore: notificationsHasMore,
     loading: notificationsLoading,
+    loadingMore: notificationsLoadingMore,
     error: notificationsError,
     fetchNotifications,
+    loadMoreNotifications,
     markAsRead,
     markAllAsRead,
   } = useNotifications(isDoctorAuthed);
+
+  const handleNotificationClick = useCallback((item: NotificationItem) => {
+    if (
+      item.type.startsWith("doctor_verification") ||
+      item.type.startsWith("pmdc_")
+    ) {
+      setActiveTab("verification");
+      return;
+    }
+    if (item.type.startsWith("queue_")) {
+      setActiveTab("queue");
+      return;
+    }
+    if (item.appointment_id) {
+      const targetId = item.appointment_id;
+      setActiveTab("appointments");
+      setApptFilter("all");
+      setHighlightedAppointmentId(targetId);
+      setTimeout(() => {
+        document
+          .getElementById(`doctor-appointment-${targetId}`)
+          ?.scrollIntoView({ behavior: "smooth", block: "center" });
+      }, 120);
+      setTimeout(() => {
+        setHighlightedAppointmentId((prev) => (prev === targetId ? null : prev));
+      }, 3200);
+    }
+  }, []);
 
   // ==========================================
   // Authentication & Initial Data Loaders
   // ==========================================
 
-  const handleUnauthorized = useCallback(() => {
-    localStorage.removeItem("doctorMarkazToken");
-    localStorage.removeItem("doctorMarkazUser");
-    router.push("/login");
-  }, [router]);
+  const handleUnauthorized = useCallback(
+    (reason?: string) => {
+      localStorage.removeItem("doctorMarkazToken");
+      localStorage.removeItem("doctorMarkazUser");
+      router.push(reason ? `/login?reason=${encodeURIComponent(reason)}` : "/login");
+    },
+    [router]
+  );
 
   const fetchVerificationSummary = useCallback(
     async (token: string) => {
@@ -269,6 +400,9 @@ export default function DoctorDashboard() {
           setQueueSession(data.queue_session || null);
           setCurrentServing(data.current_serving || null);
           setTodayAppts(data.appointments || []);
+          if (typeof data.video_feature_enabled === "boolean") {
+            setVideoFeatureEnabled(data.video_feature_enabled);
+          }
         } else if (res.status === 403) {
           const data = await res.json().catch(() => null);
           if (data?.message) {
@@ -374,6 +508,15 @@ export default function DoctorDashboard() {
         });
 
         setAvailability(completeSchedule);
+
+        if (data.settings) {
+          const isAccepting = Boolean(data.settings.accepting_appointments);
+          const avgMins = Number(data.settings.avg_consultation_minutes) || 15;
+          setAcceptingAppointments(isAccepting);
+          setSavedAcceptingAppointments(isAccepting);
+          setAvgConsultationMinutes(String(avgMins));
+          setSavedAvgConsultationMinutes(avgMins);
+        }
       } catch (err) {
         console.error("Fetch availability error:", err);
         setScheduleError("Unable to connect to server.");
@@ -646,21 +789,7 @@ export default function DoctorDashboard() {
     }
     if (!appt.appointment_date) return false;
     const cleanDate = appt.appointment_date.split("T")[0];
-    try {
-      const todayKarachi = new Intl.DateTimeFormat("en-CA", {
-        timeZone: "Asia/Karachi",
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-      }).format(new Date());
-      return cleanDate > todayKarachi;
-    } catch {
-      const today = new Date();
-      const yyyy = today.getFullYear();
-      const mm = String(today.getMonth() + 1).padStart(2, "0");
-      const dd = String(today.getDate()).padStart(2, "0");
-      return cleanDate > `${yyyy}-${mm}-${dd}`;
-    }
+    return cleanDate > getTodayString();
   };
 
   // Check if appointment is scheduled for today (Asia/Karachi)
@@ -668,21 +797,7 @@ export default function DoctorDashboard() {
     if (typeof appt.is_today === "boolean") return appt.is_today;
     if (!appt.appointment_date) return false;
     const cleanDate = appt.appointment_date.split("T")[0];
-    try {
-      const todayKarachi = new Intl.DateTimeFormat("en-CA", {
-        timeZone: "Asia/Karachi",
-        year: "numeric",
-        month: "2-digit",
-        day: "2-digit",
-      }).format(new Date());
-      return cleanDate === todayKarachi;
-    } catch {
-      const today = new Date();
-      const yyyy = today.getFullYear();
-      const mm = String(today.getMonth() + 1).padStart(2, "0");
-      const dd = String(today.getDate()).padStart(2, "0");
-      return cleanDate === `${yyyy}-${mm}-${dd}`;
-    }
+    return cleanDate === getTodayString();
   };
 
   // ==========================================
@@ -728,6 +843,7 @@ export default function DoctorDashboard() {
       }
 
       await fetchAppointments(token);
+      await fetchTodayQueue(token);
     } catch (err) {
       console.error("Update appointment error:", err);
       alert("Unable to connect to server.");
@@ -880,6 +996,68 @@ export default function DoctorDashboard() {
     }
   };
 
+  const saveAvailabilitySettings = async () => {
+    const token = localStorage.getItem("doctorMarkazToken");
+
+    if (!token) {
+      router.push("/login");
+      return;
+    }
+
+    setAvailabilitySettingsMessage("");
+    setAvailabilitySettingsError("");
+
+    const parsedMinutes = Number(avgConsultationMinutes);
+    if (!Number.isInteger(parsedMinutes) || parsedMinutes < 5 || parsedMinutes > 120) {
+      setAvailabilitySettingsError(
+        "Average Consultation Time must be a whole number between 5 and 120 minutes."
+      );
+      return;
+    }
+
+    try {
+      setSavingAvailabilitySettings(true);
+
+      const response = await fetch(`${API_URL}/api/doctor/availability/settings`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json",
+          Authorization: `Bearer ${token}`,
+        },
+        body: JSON.stringify({
+          accepting_appointments: acceptingAppointments,
+          avg_consultation_minutes: parsedMinutes,
+        }),
+      });
+
+      const data = await response.json();
+
+      if (response.status === 401) {
+        handleUnauthorized();
+        return;
+      }
+
+      if (!response.ok) {
+        setAvailabilitySettingsError(data.message || "Failed to save availability settings.");
+        return;
+      }
+
+      const nextAccepting = Boolean(data.settings?.accepting_appointments ?? acceptingAppointments);
+      const nextMinutes = Number(data.settings?.avg_consultation_minutes ?? parsedMinutes);
+      setAcceptingAppointments(nextAccepting);
+      setSavedAcceptingAppointments(nextAccepting);
+      setAvgConsultationMinutes(String(nextMinutes));
+      setSavedAvgConsultationMinutes(nextMinutes);
+      setAvailabilitySettingsMessage("Availability settings saved successfully.");
+      await fetchAvailability(token);
+    } catch (err) {
+      console.error("Save availability settings error:", err);
+      setAvailabilitySettingsError("Unable to connect to server.");
+    } finally {
+      setSavingAvailabilitySettings(false);
+    }
+  };
+
   // ==========================================
   // Categorized Statistics & Filtered Lists
   // ==========================================
@@ -980,9 +1158,13 @@ export default function DoctorDashboard() {
               unreadCount={unreadCount}
               loading={notificationsLoading}
               error={notificationsError}
+              hasMore={notificationsHasMore}
+              loadingMore={notificationsLoadingMore}
               onRefresh={fetchNotifications}
+              onLoadMore={loadMoreNotifications}
               onMarkRead={markAsRead}
               onMarkAllRead={markAllAsRead}
+              onNotificationClick={handleNotificationClick}
             />
 
             <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-full bg-teal-50 border border-teal-200/60 text-xs font-semibold text-[#0F766E]">
@@ -1055,8 +1237,11 @@ export default function DoctorDashboard() {
         {verificationSummary && verificationSummary.verification_status !== "approved" && (
           <div
             className={`rounded-2xl border p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4 shadow-2xs ${
-              verificationSummary.verification_status === "rejected" || verificationSummary.verification_status === "suspended"
+              verificationSummary.verification_status === "rejected" ||
+              verificationSummary.verification_status === "suspended"
                 ? "border-rose-200 bg-rose-50 text-rose-900"
+                : verificationSummary.verification_status === "resubmission_required"
+                ? "border-orange-200 bg-orange-50 text-orange-900"
                 : verificationSummary.verification_status === "under_review"
                 ? "border-sky-200 bg-sky-50 text-sky-900"
                 : "border-amber-200 bg-amber-50 text-amber-900"
@@ -1066,17 +1251,23 @@ export default function DoctorDashboard() {
               <p className="text-sm font-extrabold">
                 {verificationSummary.verification_status === "rejected"
                   ? "PMDC Verification Rejected — Action Required"
+                  : verificationSummary.verification_status === "resubmission_required"
+                  ? "Additional Verification Documents Requested"
                   : verificationSummary.verification_status === "suspended"
                   ? "Doctor Profile Suspended — Public Booking Paused"
                   : verificationSummary.verification_status === "under_review"
                   ? "Your PMDC Verification Is Under Admin Review"
+                  : verificationSummary.verification_status === "not_submitted"
+                  ? "Submit PMDC Verification to Activate Your Practice"
                   : "Complete PMDC Verification to Appear in Patient Search"}
               </p>
               <p className="text-xs leading-relaxed opacity-90">
-                {verificationSummary.verification_status === "rejected" || verificationSummary.verification_status === "suspended"
+                {verificationSummary.verification_status === "rejected" ||
+                verificationSummary.verification_status === "resubmission_required" ||
+                verificationSummary.verification_status === "suspended"
                   ? verificationSummary.rejection_reason ||
                     verificationSummary.correction_notes ||
-                    "Your profile is currently hidden from patients. Please review your PMDC registration details and upload a valid PMDC certificate."
+                    "Your profile is currently hidden from patients. Please review your PMDC registration details and upload required verification documents."
                   : "Until admin approval is granted, your profile cannot receive new patient bookings or start live clinic sessions."}
               </p>
             </div>
@@ -1085,7 +1276,9 @@ export default function DoctorDashboard() {
               onClick={() => setActiveTab("verification")}
               className="shrink-0 min-h-[44px] rounded-xl bg-[#0F766E] hover:bg-[#115E59] px-4 py-2.5 text-xs font-bold text-white shadow-2xs transition cursor-pointer"
             >
-              {verificationSummary.verification_status === "rejected" || verificationSummary.verification_status === "suspended"
+              {verificationSummary.verification_status === "rejected" ||
+              verificationSummary.verification_status === "resubmission_required" ||
+              verificationSummary.verification_status === "suspended"
                 ? "Fix & Resubmit Verification"
                 : "Open PMDC Verification"}
             </button>
@@ -1246,6 +1439,18 @@ export default function DoctorDashboard() {
 
             <button
               type="button"
+              onClick={() => setActiveTab("payments")}
+              className={`pb-3 sm:pb-4 px-3 sm:px-4 text-xs sm:text-sm font-bold border-b-2 transition flex items-center gap-1.5 sm:gap-2 cursor-pointer ${
+                activeTab === "payments"
+                  ? "border-[#0F766E] text-[#0F766E]"
+                  : "border-transparent text-slate-500 hover:text-slate-800"
+              }`}
+            >
+              <span>Payments & Earnings</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setActiveTab("schedule")}
               className={`pb-3 sm:pb-4 px-3 sm:px-4 text-xs sm:text-sm font-bold border-b-2 transition flex items-center gap-1.5 sm:gap-2 cursor-pointer ${
                 activeTab === "schedule"
@@ -1287,8 +1492,12 @@ export default function DoctorDashboard() {
                 <span className="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-amber-100 text-amber-800">
                   {verificationSummary.verification_status === "under_review"
                     ? "Review"
+                    : verificationSummary.verification_status === "resubmission_required"
+                    ? "Docs Req."
                     : verificationSummary.verification_status === "rejected"
                     ? "Action"
+                    : verificationSummary.verification_status === "not_submitted"
+                    ? "Setup"
                     : verificationSummary.verification_status === "suspended"
                     ? "Suspended"
                     : "Pending"}
@@ -1536,7 +1745,13 @@ export default function DoctorDashboard() {
                     const badge = getQueueStatusBadge(appt.queue_status);
                     const isCheckedIn = appt.queue_status === "waiting";
                     const isInConsultation = appt.queue_status === "in_consultation";
+                    const isSkipped = appt.queue_status === "skipped";
                     const isBooked = !appt.queue_status || appt.queue_status === "booked";
+                    const canManualCheckIn =
+                      (isBooked || isSkipped) &&
+                      appt.status !== "cancelled" &&
+                      appt.status !== "completed";
+                    const queueVideo = getDoctorVideoActionState(appt, videoFeatureEnabled);
 
                     return (
                       <div
@@ -1579,7 +1794,7 @@ export default function DoctorDashboard() {
                                 <>
                                   <span>•</span>
                                   <span className="text-emerald-700 font-semibold">
-                                    Arrived: {formatTime(appt.check_in_time.split("T")[1]?.slice(0, 5) || "")}
+                                    Arrived: {formatPktTimestampTime(appt.check_in_time)}
                                   </span>
                                 </>
                               )}
@@ -1587,17 +1802,42 @@ export default function DoctorDashboard() {
                           </div>
                         </div>
 
-                        {/* Row Action: Manual Check-In if patient is at desk */}
-                        {isBooked && appt.status !== "cancelled" && (
-                          <button
-                            type="button"
-                            onClick={() => handleManualCheckIn(appt.id)}
-                            disabled={queueActionLoading}
-                            className="inline-flex items-center gap-1.5 rounded-lg border border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 px-3 py-1.5 text-xs font-bold transition cursor-pointer self-start sm:self-auto disabled:opacity-50"
-                          >
-                            <span>✓ Check In Patient</span>
-                          </button>
-                        )}
+                        {/* Row Action: Video Call / Manual Check-In */}
+                        <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+                          {queueVideo.isOnlineVideo &&
+                            (queueVideo.canJoin ? (
+                              <Link
+                                href={`/consultation/${appt.id}`}
+                                data-testid={`queue-video-action-${appt.id}`}
+                                className="inline-flex items-center gap-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white px-3 py-1.5 text-xs font-bold shadow-2xs transition cursor-pointer"
+                              >
+                                <span>📹</span>
+                                <span>{queueVideo.buttonLabel}</span>
+                              </Link>
+                            ) : (
+                              <span
+                                data-testid={`queue-video-reason-${appt.id}`}
+                                className="inline-flex items-center rounded-lg border border-slate-200 bg-slate-50 px-2.5 py-1 text-[11px] font-semibold text-slate-600"
+                              >
+                                {queueVideo.reasonText}
+                              </span>
+                            ))}
+
+                          {canManualCheckIn && (
+                            <button
+                              type="button"
+                              onClick={() => handleManualCheckIn(appt.id)}
+                              disabled={queueActionLoading}
+                              className={`inline-flex items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-bold transition cursor-pointer disabled:opacity-50 ${
+                                isSkipped
+                                  ? "border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-800"
+                                  : "border-emerald-300 bg-emerald-50 hover:bg-emerald-100 text-emerald-800"
+                              }`}
+                            >
+                              <span>{isSkipped ? "↺ Re-Check In" : "✓ Check In Patient"}</span>
+                            </button>
+                          )}
+                        </div>
                       </div>
                     );
                   })}
@@ -1701,8 +1941,13 @@ export default function DoctorDashboard() {
 
                 return (
                   <div
+                    id={`doctor-appointment-${appointment.id}`}
                     key={appointment.id}
-                    className="rounded-2xl border border-slate-200/80 bg-white p-5 sm:p-6 shadow-2xs hover:shadow-sm transition"
+                    className={`rounded-2xl border bg-white p-5 sm:p-6 shadow-2xs hover:shadow-sm transition ${
+                      highlightedAppointmentId === appointment.id
+                        ? "border-[#0F766E] ring-2 ring-[#0F766E]/35 bg-teal-50/20"
+                        : "border-slate-200/80"
+                    }`}
                   >
                     <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
                       
@@ -1801,25 +2046,38 @@ export default function DoctorDashboard() {
                             </button>
                           )}
 
-                        {/* Confirmed Actions */}
-                        {appointment.status === "confirmed" && (
-                          <>
-                            {appointment.consultation_mode === "online_video" &&
-                              videoFeatureEnabled &&
-                              appointment.video_call_status !== "ended" && (
+                        {/* Video Consultation Eligibility / Action */}
+                        {appointment.consultation_mode === "online_video" &&
+                          (() => {
+                            const docVideo = getDoctorVideoActionState(
+                              appointment,
+                              videoFeatureEnabled
+                            );
+                            if (docVideo.canJoin) {
+                              return (
                                 <Link
                                   href={`/consultation/${appointment.id}`}
+                                  data-testid={`doctor-video-action-${appointment.id}`}
                                   className="inline-flex items-center gap-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white px-4 py-2 text-xs font-bold shadow-2xs transition cursor-pointer"
                                 >
                                   <span>📹</span>
-                                  <span>
-                                    {appointment.video_call_status === "in_progress"
-                                      ? "Join Video Call"
-                                      : "Start Video Call"}
-                                  </span>
+                                  <span>{docVideo.buttonLabel}</span>
                                 </Link>
-                              )}
+                              );
+                            }
+                            return (
+                              <span
+                                data-testid={`doctor-video-reason-${appointment.id}`}
+                                className="inline-flex items-center rounded-xl border border-slate-200 bg-slate-50 px-3 py-1.5 text-[11px] font-semibold text-slate-600"
+                              >
+                                📹 {docVideo.reasonText}
+                              </span>
+                            );
+                          })()}
 
+                        {/* Confirmed Actions */}
+                        {appointment.status === "confirmed" && (
+                          <>
                             {isFuture ? (
                               <div className="rounded-xl bg-emerald-50 border border-emerald-200 px-3.5 py-2 text-xs font-bold text-emerald-800">
                                 ✓ Confirmed for {formatDate(appointment.appointment_date)}
@@ -1881,7 +2139,164 @@ export default function DoctorDashboard() {
             TAB 3: WEEKLY PRACTICE SCHEDULE
         ======================================= */}
         {activeTab === "schedule" && (
-          <section className="rounded-3xl border border-slate-200/80 bg-white p-6 sm:p-8 shadow-sm">
+          <div className="space-y-6">
+            <section className="rounded-3xl border border-slate-200/80 bg-white p-6 sm:p-8 shadow-sm">
+              <div className="mb-6 pb-4 border-b border-slate-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
+                <div>
+                  <div className="flex items-center gap-2.5">
+                    <div className="h-8 w-8 rounded-lg bg-teal-50 text-[#0F766E] flex items-center justify-center">
+                      <IconClock className="w-4 h-4" />
+                    </div>
+                    <h2 className="text-xl font-bold text-[#1E293B]">
+                      Availability &amp; Queue Pace Controls
+                    </h2>
+                  </div>
+                  <p className="text-xs text-slate-500 mt-1">
+                    Pause or resume new patient bookings and set your typical consultation duration for live queue wait estimates.
+                  </p>
+                </div>
+
+                {!loadingSchedule && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span
+                      className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-bold ${
+                        savedAcceptingAppointments
+                          ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                          : "bg-amber-50 border-amber-200 text-amber-800"
+                      }`}
+                    >
+                      <span
+                        className={`h-2 w-2 rounded-full ${
+                          savedAcceptingAppointments ? "bg-emerald-500" : "bg-amber-500"
+                        }`}
+                      />
+                      Saved: {savedAcceptingAppointments ? "ON" : "OFF"}
+                    </span>
+                    <span className="inline-flex items-center rounded-full bg-slate-100 border border-slate-200 px-3 py-1 text-xs font-semibold text-slate-700">
+                      Saved Pace: {savedAvgConsultationMinutes} mins
+                    </span>
+                  </div>
+                )}
+              </div>
+
+              {availabilitySettingsError && (
+                <div className="mb-5 rounded-xl border border-rose-200 bg-rose-50 p-4 text-xs font-semibold text-rose-700">
+                  ⚠️ {availabilitySettingsError}
+                </div>
+              )}
+              {availabilitySettingsMessage && (
+                <div className="mb-5 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-xs font-semibold text-emerald-800">
+                  ✓ {availabilitySettingsMessage}
+                </div>
+              )}
+
+              {loadingSchedule ? (
+                <div className="rounded-2xl bg-slate-50 p-8 text-center">
+                  <div className="h-7 w-7 mx-auto animate-spin rounded-full border-4 border-teal-100 border-t-[#0F766E] mb-2" />
+                  <p className="text-xs font-semibold text-slate-500">
+                    Loading availability settings...
+                  </p>
+                </div>
+              ) : (
+                <>
+                  <div className="grid grid-cols-1 md:grid-cols-2 gap-5">
+                    {/* Accepting New Appointments Toggle */}
+                    <div className="rounded-2xl border border-slate-200/80 bg-slate-50/70 p-4 sm:p-5 flex items-center justify-between gap-4">
+                      <div>
+                        <label
+                          htmlFor="accepting-appointments-toggle"
+                          className="block text-sm font-bold text-slate-900"
+                        >
+                          Accepting New Appointments
+                        </label>
+                        <p className="text-xs text-slate-500 mt-1">
+                          {acceptingAppointments
+                            ? "ON — New patients can book open appointment slots."
+                            : "OFF — New bookings are paused. Existing appointments stay intact."}
+                        </p>
+                      </div>
+
+                      <button
+                        id="accepting-appointments-toggle"
+                        type="button"
+                        role="switch"
+                        aria-checked={acceptingAppointments}
+                        disabled={savingAvailabilitySettings}
+                        onClick={() => {
+                          setAcceptingAppointments((prev) => !prev);
+                          setAvailabilitySettingsMessage("");
+                          setAvailabilitySettingsError("");
+                        }}
+                        className={`relative inline-flex h-8 w-14 shrink-0 cursor-pointer items-center rounded-full border-2 border-transparent transition-colors focus:outline-none focus:ring-2 focus:ring-[#0F766E] focus:ring-offset-2 disabled:opacity-50 ${
+                          acceptingAppointments ? "bg-[#0F766E]" : "bg-slate-300"
+                        }`}
+                      >
+                        <span className="sr-only">Toggle Accepting New Appointments</span>
+                        <span
+                          className={`pointer-events-none inline-block h-6 w-6 transform rounded-full bg-white shadow-sm transition ${
+                            acceptingAppointments ? "translate-x-6" : "translate-x-1"
+                          }`}
+                        />
+                      </button>
+                    </div>
+
+                    {/* Average Consultation Time */}
+                    <div className="rounded-2xl border border-slate-200/80 bg-slate-50/70 p-4 sm:p-5">
+                      <label
+                        htmlFor="avg-consultation-minutes"
+                        className="block text-sm font-bold text-slate-900"
+                      >
+                        Average Consultation Time
+                      </label>
+                      <p className="text-xs text-slate-500 mt-1 mb-3">
+                        Enter a value between 5 and 120 minutes.
+                      </p>
+                      <div className="flex items-center gap-3">
+                        <input
+                          id="avg-consultation-minutes"
+                          type="number"
+                          min={5}
+                          max={120}
+                          step={1}
+                          value={avgConsultationMinutes}
+                          disabled={savingAvailabilitySettings}
+                          onChange={(e) => {
+                            setAvgConsultationMinutes(e.target.value);
+                            setAvailabilitySettingsMessage("");
+                            setAvailabilitySettingsError("");
+                          }}
+                          className="w-32 min-h-[44px] rounded-xl border border-slate-200 bg-white px-3.5 py-2 text-base sm:text-sm font-semibold text-slate-900 focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-teal-100 disabled:bg-slate-100"
+                        />
+                        <span className="text-xs font-semibold text-slate-600">minutes</span>
+                      </div>
+                    </div>
+                  </div>
+
+                  <div className="mt-6 pt-5 border-t border-slate-100 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+                    <p className="text-xs text-slate-500">
+                      Saved settings apply immediately to new appointment bookings and queue wait estimates.
+                    </p>
+                    <button
+                      type="button"
+                      onClick={saveAvailabilitySettings}
+                      disabled={savingAvailabilitySettings}
+                      className="w-full sm:w-auto min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-[#0F766E] hover:bg-[#115E59] px-6 py-3 text-sm font-bold text-white shadow-md shadow-teal-700/20 transition cursor-pointer disabled:opacity-50"
+                    >
+                      {savingAvailabilitySettings ? (
+                        <>
+                          <div className="h-4 w-4 rounded-full border-2 border-white/30 border-t-white animate-spin" />
+                          <span>Saving Settings...</span>
+                        </>
+                      ) : (
+                        <span>Save Availability Controls</span>
+                      )}
+                    </button>
+                  </div>
+                </>
+              )}
+            </section>
+
+            <section className="rounded-3xl border border-slate-200/80 bg-white p-6 sm:p-8 shadow-sm">
             <div className="mb-6 pb-4 border-b border-slate-100">
               <div className="flex items-center gap-2.5">
                 <div className="h-8 w-8 rounded-lg bg-teal-50 text-[#0F766E] flex items-center justify-center">
@@ -2013,7 +2428,8 @@ export default function DoctorDashboard() {
                 </button>
               </div>
             )}
-          </section>
+            </section>
+          </div>
         )}
 
         {/* ======================================
@@ -2038,6 +2454,22 @@ export default function DoctorDashboard() {
               if (token) {
                 fetchVerificationSummary(token);
                 fetchNotifications();
+              }
+            }}
+          />
+        )}
+
+        {/* ======================================
+            TAB 6: PAYMENTS & EARNINGS
+        ======================================= */}
+        {activeTab === "payments" && (
+          <DoctorPaymentsSection
+            onUnauthorized={handleUnauthorized}
+            onPaymentUpdated={() => {
+              const token = localStorage.getItem("doctorMarkazToken");
+              if (token) {
+                void fetchAppointments(token);
+                void fetchNotifications();
               }
             }}
           />

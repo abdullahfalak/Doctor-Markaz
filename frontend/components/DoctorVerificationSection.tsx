@@ -19,9 +19,21 @@ export type VerificationStatusSummary = {
   address: string | null;
   bio: string | null;
   is_verified: boolean;
-  verification_status: "pending" | "under_review" | "approved" | "rejected" | "suspended";
+  verification_status:
+    | "not_submitted"
+    | "pending"
+    | "under_review"
+    | "approved"
+    | "rejected"
+    | "resubmission_required"
+    | "suspended";
+  verification_submitted_at?: string | null;
+  verified_at?: string | null;
+  last_reviewed_at?: string | null;
   rejection_reason: string | null;
   correction_notes: string | null;
+  requested_documents?: string[];
+  verification_feedback?: string | null;
   days_until_expiry: number | null;
   expiry_alert_level: "expired" | "critical_7d" | "warning_30d" | null;
   is_pmdc_expired: boolean;
@@ -64,20 +76,28 @@ const DOC_TYPE_LABELS: Record<string, string> = {
 };
 
 const STATUS_BADGE: Record<string, { label: string; badgeClass: string }> = {
+  not_submitted: {
+    label: "Not Submitted",
+    badgeClass: "bg-slate-100 text-slate-700 border-slate-300",
+  },
   pending: {
     label: "Pending Review",
     badgeClass: "bg-amber-50 text-amber-800 border-amber-200",
   },
   under_review: {
-    label: "Under Admin Review",
+    label: "Under Review",
     badgeClass: "bg-sky-50 text-sky-800 border-sky-200",
   },
   approved: {
-    label: "PMDC Verified & Approved",
+    label: "PMDC Verified",
     badgeClass: "bg-emerald-50 text-emerald-800 border-emerald-200",
   },
+  resubmission_required: {
+    label: "Resubmission Required",
+    badgeClass: "bg-orange-50 text-orange-800 border-orange-200",
+  },
   rejected: {
-    label: "Corrections Needed / Rejected",
+    label: "Rejected",
     badgeClass: "bg-rose-50 text-rose-800 border-rose-200",
   },
   suspended: {
@@ -117,6 +137,7 @@ export function DoctorVerificationSection({
   const [bio, setBio] = useState("");
 
   const [saving, setSaving] = useState(false);
+  const [submittingApplication, setSubmittingApplication] = useState(false);
   const [saveError, setSaveError] = useState("");
   const [saveMessage, setSaveMessage] = useState("");
 
@@ -457,6 +478,44 @@ export function DoctorVerificationSection({
     }
   };
 
+  const handleSubmitApplication = async () => {
+    setSaveError("");
+    setSaveMessage("");
+
+    const token = localStorage.getItem("doctorMarkazToken");
+    if (!token) {
+      onUnauthorized();
+      return;
+    }
+
+    try {
+      setSubmittingApplication(true);
+      const res = await fetch(`${API_URL}/api/doctor/verification/submit`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}` },
+      });
+
+      if (res.status === 401) {
+        onUnauthorized();
+        return;
+      }
+
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        setSaveError(data.message || "Could not submit verification application.");
+        return;
+      }
+
+      setSaveMessage(data.message || "Verification application submitted for admin review.");
+      await loadVerification();
+      onStatusChanged?.();
+    } catch {
+      setSaveError("Unable to submit verification application.");
+    } finally {
+      setSubmittingApplication(false);
+    }
+  };
+
   if (loading) {
     return (
       <div className="rounded-3xl border border-slate-200/80 bg-white p-8 shadow-2xs animate-pulse space-y-4">
@@ -467,10 +526,20 @@ export function DoctorVerificationSection({
     );
   }
 
-  const badge = STATUS_BADGE[summary?.verification_status || "pending"] || STATUS_BADGE.pending;
+  const statusVal = summary?.verification_status || "pending";
+  const badge = STATUS_BADGE[statusVal] || STATUS_BADGE.pending;
+  const isUnderReview = statusVal === "under_review";
   const canResubmit =
-    summary?.verification_status === "rejected" ||
-    summary?.verification_status === "suspended";
+    statusVal === "not_submitted" ||
+    statusVal === "resubmission_required" ||
+    statusVal === "rejected" ||
+    statusVal === "suspended";
+  const hasPmdcCert = documents.some((d) => d.document_type === "pmdc_certificate");
+  const requestedDocTypes = Array.isArray(summary?.requested_documents)
+    ? summary.requested_documents
+    : [];
+  const uploadedDocTypeSet = new Set(documents.map((d) => d.document_type));
+  const missingRequestedDocs = requestedDocTypes.filter((t) => !uploadedDocTypeSet.has(t));
 
   return (
     <div className="space-y-6">
@@ -505,7 +574,41 @@ export function DoctorVerificationSection({
           </span>
         </div>
 
-        {(summary?.rejection_reason || summary?.correction_notes) && (
+        {/* Submission / Review / Verified Dates */}
+        <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 text-xs">
+          <div className="rounded-xl border border-slate-200/70 bg-slate-50 px-3.5 py-2.5">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+              Submitted Date
+            </span>
+            <span className="font-bold text-slate-800">
+              {summary?.verification_submitted_at ? formatDate(summary.verification_submitted_at) : "Not yet submitted"}
+            </span>
+          </div>
+          <div className="rounded-xl border border-slate-200/70 bg-slate-50 px-3.5 py-2.5">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+              Last Reviewed
+            </span>
+            <span className="font-bold text-slate-800">
+              {summary?.last_reviewed_at ? formatDate(summary.last_reviewed_at) : "Awaiting review"}
+            </span>
+          </div>
+          <div className="rounded-xl border border-slate-200/70 bg-slate-50 px-3.5 py-2.5">
+            <span className="text-[10px] font-bold uppercase tracking-wider text-slate-400 block">
+              Verified Date
+            </span>
+            <span className="font-bold text-emerald-700">
+              {summary?.is_verified && summary?.verified_at ? formatDate(summary.verified_at) : "Not verified"}
+            </span>
+          </div>
+        </div>
+
+        {isUnderReview && (
+          <div className="rounded-2xl border border-sky-200 bg-sky-50 p-4 text-xs sm:text-sm text-sky-900 font-semibold">
+            Your application is currently under administrator review. Editing PMDC details, uploading/removing documents, and repeated submissions are locked until the review decision is issued.
+          </div>
+        )}
+
+        {(summary?.rejection_reason || summary?.correction_notes || summary?.verification_feedback) && (
           <div className="rounded-2xl border border-rose-200 bg-rose-50/80 p-4 text-xs sm:text-sm text-rose-800 space-y-1">
             {summary.rejection_reason && (
               <p>
@@ -514,9 +617,40 @@ export function DoctorVerificationSection({
             )}
             {summary.correction_notes && (
               <p>
-                <strong>Requested Corrections:</strong> {summary.correction_notes}
+                <strong>Review Feedback / Instructions:</strong> {summary.correction_notes}
               </p>
             )}
+            {!summary.rejection_reason && !summary.correction_notes && summary.verification_feedback && (
+              <p>
+                <strong>Reviewer Feedback:</strong> {summary.verification_feedback}
+              </p>
+            )}
+          </div>
+        )}
+
+        {requestedDocTypes.length > 0 && statusVal !== "approved" && (
+          <div className="rounded-2xl border border-orange-200 bg-orange-50/80 p-4 text-xs sm:text-sm text-orange-900 space-y-2">
+            <p className="font-bold">
+              Requested Verification Documents ({requestedDocTypes.length - missingRequestedDocs.length}/{requestedDocTypes.length} uploaded):
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {requestedDocTypes.map((reqType) => {
+                const satisfied = uploadedDocTypeSet.has(reqType);
+                return (
+                  <span
+                    key={reqType}
+                    className={`rounded-full border px-2.5 py-1 text-[11px] font-bold ${
+                      satisfied
+                        ? "bg-emerald-50 border-emerald-200 text-emerald-800"
+                        : "bg-white border-orange-300 text-orange-900"
+                    }`}
+                  >
+                    {satisfied ? "✓ " : "• "}
+                    {DOC_TYPE_LABELS[reqType] || reqType.replace(/_/g, " ")}
+                  </span>
+                );
+              })}
+            </div>
           </div>
         )}
 
@@ -625,7 +759,7 @@ export function DoctorVerificationSection({
               </div>
               <div>
                 <label htmlFor="verif-area" className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1">
-                  Service Area <span className="text-rose-500">*</span>
+                  Peshawar Service Area <span className="text-rose-500">*</span>
                 </label>
                 <select
                   id="verif-area"
@@ -633,7 +767,7 @@ export function DoctorVerificationSection({
                   onChange={(e) => setAreaId(e.target.value)}
                   className="w-full min-h-[44px] rounded-xl border border-slate-200 bg-slate-50/50 px-3 py-2 text-base sm:text-sm text-[#1E293B]"
                 >
-                  <option value="">Select area</option>
+                  <option value="">Select Peshawar area</option>
                   {areas.map((a) => (
                     <option key={a.id} value={a.id}>{a.name}</option>
                   ))}
@@ -687,20 +821,26 @@ export function DoctorVerificationSection({
             <div className="flex flex-wrap gap-2.5 pt-2">
               <button
                 type="submit"
-                disabled={saving}
+                disabled={saving || isUnderReview}
                 className="min-h-[44px] rounded-xl bg-[#0F766E] hover:bg-[#115E59] px-5 py-2.5 text-xs sm:text-sm font-bold text-white transition disabled:opacity-55 cursor-pointer"
               >
                 {saving ? "Saving..." : "Save Verification Details"}
               </button>
 
-              {canResubmit && (
+              {statusVal !== "approved" && (
                 <button
                   type="button"
-                  disabled={saving}
-                  onClick={(e) => void handleSaveDetails(e as unknown as FormEvent, true)}
+                  disabled={saving || submittingApplication || isUnderReview}
+                  onClick={() => void handleSubmitApplication()}
                   className="min-h-[44px] rounded-xl bg-amber-600 hover:bg-amber-700 px-5 py-2.5 text-xs sm:text-sm font-bold text-white transition disabled:opacity-55 cursor-pointer"
                 >
-                  {saving ? "Submitting..." : "Resubmit for Review"}
+                  {submittingApplication
+                    ? "Submitting..."
+                    : canResubmit
+                    ? "Resubmit for Review"
+                    : hasPmdcCert
+                    ? "Submit Application for Review"
+                    : "Upload PMDC Cert to Submit"}
                 </button>
               )}
             </div>
@@ -741,12 +881,18 @@ export function DoctorVerificationSection({
               ))}
             </select>
 
-            <label className="min-h-[44px] inline-flex items-center justify-center rounded-xl bg-teal-50 border border-teal-200 hover:bg-teal-100 px-4 py-2 text-xs sm:text-sm font-bold text-[#0F766E] cursor-pointer whitespace-nowrap">
+            <label
+              className={`min-h-[44px] inline-flex items-center justify-center rounded-xl border px-4 py-2 text-xs sm:text-sm font-bold whitespace-nowrap ${
+                isUnderReview || uploading
+                  ? "bg-slate-100 border-slate-200 text-slate-400 cursor-not-allowed"
+                  : "bg-teal-50 border-teal-200 hover:bg-teal-100 text-[#0F766E] cursor-pointer"
+              }`}
+            >
               {uploading ? "Uploading..." : "Upload File"}
               <input
                 type="file"
                 accept=".pdf,.jpg,.jpeg,.png,.webp"
-                disabled={uploading}
+                disabled={uploading || isUnderReview}
                 onChange={(e) => void handleUploadFile(e)}
                 className="sr-only"
               />
@@ -785,7 +931,7 @@ export function DoctorVerificationSection({
                     </button>
                     <button
                       type="button"
-                      disabled={removingDocId === doc.id}
+                      disabled={removingDocId === doc.id || isUnderReview}
                       onClick={() => void handleRemoveDoc(doc.id)}
                       className="rounded-lg bg-rose-50 hover:bg-rose-100 px-3 py-1.5 text-xs font-bold text-rose-700 cursor-pointer disabled:opacity-50"
                     >

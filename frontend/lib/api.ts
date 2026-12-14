@@ -96,14 +96,94 @@ export function formatTime(timeString: string): string {
 }
 
 /**
- * Get today's date as YYYY-MM-DD string (local time, not UTC).
+ * Get today's date as YYYY-MM-DD string in Pakistan Standard Time (Asia/Karachi).
+ * Avoids UTC date shifts from toISOString().split("T")[0].
  */
 export function getTodayString(): string {
-  const now = new Date();
-  const year = now.getFullYear();
-  const month = String(now.getMonth() + 1).padStart(2, "0");
-  const day = String(now.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
+  return new Intl.DateTimeFormat("en-CA", {
+    timeZone: "Asia/Karachi",
+    year: "numeric",
+    month: "2-digit",
+    day: "2-digit",
+  }).format(new Date());
+}
+
+/**
+ * Get current HH:MM time in Pakistan Standard Time (Asia/Karachi).
+ */
+export function getCurrentPktHHMM(): string {
+  const parts = new Intl.DateTimeFormat("en-GB", {
+    timeZone: "Asia/Karachi",
+    hour: "2-digit",
+    minute: "2-digit",
+    hour12: false,
+  }).formatToParts(new Date());
+  const hour = parts.find((p) => p.type === "hour")?.value || "00";
+  const minute = parts.find((p) => p.type === "minute")?.value || "00";
+  return `${hour === "24" ? "00" : hour}:${minute}`;
+}
+
+/**
+ * Validate YYYY-MM-DD string as a real calendar date that is today or in the future (PKT).
+ */
+export function isValidFutureOrTodayPktDate(dateStr: string | null | undefined): boolean {
+  if (!dateStr || typeof dateStr !== "string") return false;
+  const trimmed = dateStr.trim();
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(trimmed);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const utc = new Date(Date.UTC(year, month - 1, day));
+  const isReal =
+    utc.getUTCFullYear() === year &&
+    utc.getUTCMonth() === month - 1 &&
+    utc.getUTCDate() === day;
+  if (!isReal) return false;
+  return trimmed >= getTodayString();
+}
+
+/**
+ * Get weekday index (0 = Sunday .. 6 = Saturday) from a valid YYYY-MM-DD date string
+ * using UTC calendar arithmetic so client timezone cannot shift the day.
+ */
+export function getCalendarDayOfWeek(dateStr: string): number | null {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(dateStr.trim());
+  if (!match) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const utc = new Date(Date.UTC(year, month - 1, day));
+  if (
+    utc.getUTCFullYear() !== year ||
+    utc.getUTCMonth() !== month - 1 ||
+    utc.getUTCDate() !== day
+  ) {
+    return null;
+  }
+  return utc.getUTCDay();
+}
+
+/**
+ * Format an ISO timestamp string into PKT (Asia/Karachi) 12-hour clock time.
+ */
+export function formatPktTimestampTime(timestamp: string | null | undefined): string {
+  if (!timestamp) return "N/A";
+  const parsed = new Date(timestamp);
+  if (Number.isNaN(parsed.getTime())) {
+    const rawTime = timestamp.includes("T") ? timestamp.split("T")[1]?.slice(0, 5) : "";
+    return rawTime ? formatTime(rawTime) : "N/A";
+  }
+  try {
+    return new Intl.DateTimeFormat("en-US", {
+      timeZone: "Asia/Karachi",
+      hour: "numeric",
+      minute: "2-digit",
+      hour12: true,
+    }).format(parsed);
+  } catch {
+    return formatTime(timestamp.split("T")[1]?.slice(0, 5) || "");
+  }
 }
 
 /**
@@ -185,6 +265,75 @@ export function getQueueStatusBadge(queueStatus: string | null | undefined): {
       return {
         label: "Booked (Not Arrived)",
         badgeClass: "bg-slate-100 text-slate-700 border-slate-200",
+      };
+  }
+}
+
+export function formatCurrencyPkr(amount: number | string | null | undefined): string {
+  const numeric = Number(amount ?? 0);
+  if (!Number.isFinite(numeric) || numeric < 0) {
+    return "Rs. 0";
+  }
+  const hasCents = Math.abs(numeric - Math.round(numeric)) > 0.001;
+  return `Rs. ${numeric.toLocaleString("en-PK", {
+    minimumFractionDigits: hasCents ? 2 : 0,
+    maximumFractionDigits: hasCents ? 2 : 0,
+  })}`;
+}
+
+export function formatPaymentMethodLabel(method: string | null | undefined): string {
+  switch (String(method || "cash").toLowerCase()) {
+    case "cash":
+      return "Cash at Clinic";
+    case "online":
+      return "Online Payment";
+    case "easypaisa":
+      return "Easypaisa";
+    case "jazzcash":
+      return "JazzCash";
+    case "bank_transfer":
+      return "Bank Transfer";
+    default:
+      return String(method || "Cash at Clinic");
+  }
+}
+
+export function getPaymentStatusBadge(status: string | null | undefined): {
+  label: string;
+  badgeClass: string;
+} {
+  switch (String(status || "pending").toLowerCase()) {
+    case "paid":
+      return {
+        label: "Paid",
+        badgeClass: "bg-emerald-100 text-emerald-800 border-emerald-200",
+      };
+    case "submitted":
+      return {
+        label: "Submitted",
+        badgeClass: "bg-sky-100 text-sky-800 border-sky-200",
+      };
+    case "failed":
+      return {
+        label: "Failed",
+        badgeClass: "bg-rose-100 text-rose-800 border-rose-200",
+      };
+    case "refunded":
+      return {
+        label: "Refunded",
+        badgeClass: "bg-purple-100 text-purple-800 border-purple-200",
+      };
+    case "cancelled":
+    case "rejected":
+      return {
+        label: status === "rejected" ? "Rejected" : "Cancelled",
+        badgeClass: "bg-slate-100 text-slate-700 border-slate-200",
+      };
+    case "pending":
+    default:
+      return {
+        label: "Pending",
+        badgeClass: "bg-amber-100 text-amber-800 border-amber-200",
       };
   }
 }

@@ -1,9 +1,27 @@
 "use client";
 
-import { FormEvent, useEffect, useMemo, useState, useRef, useCallback } from "react";
-import { useParams, useRouter } from "next/navigation";
+import { FormEvent, Suspense, useEffect, useMemo, useState, useRef, useCallback } from "react";
+import { useParams, useRouter, useSearchParams } from "next/navigation";
 import Link from "next/link";
-import { API_URL, formatDate, formatTime, getImageUrl } from "@/lib/api";
+import {
+  API_URL,
+  formatCurrencyPkr,
+  formatDate,
+  formatTime,
+  getCurrentPktHHMM,
+  getImageUrl,
+  getTodayString,
+  isValidFutureOrTodayPktDate,
+} from "@/lib/api";
+
+type LiveQueueSummary = {
+  is_clinic_open: boolean;
+  accepting_appointments?: boolean;
+  avg_consultation_minutes?: number;
+  current_serving_token?: string | number | null;
+  waiting_count: number;
+  estimated_wait_minutes?: number;
+};
 
 type Doctor = {
   id: number;
@@ -12,6 +30,7 @@ type Doctor = {
   area: string;
   consultation_fee: string;
   is_verified?: boolean;
+  verification_status?: string;
   supports_video?: boolean;
   can_book_video?: boolean;
 };
@@ -69,13 +88,33 @@ const days = [
 ];
 
 export default function BookAppointmentPage() {
+  return (
+    <Suspense
+      fallback={
+        <main className="min-h-screen bg-slate-50 flex items-center justify-center">
+          <p className="text-slate-500">Loading booking page...</p>
+        </main>
+      }
+    >
+      <BookAppointmentContent />
+    </Suspense>
+  );
+}
+
+function BookAppointmentContent() {
   const params = useParams();
   const router = useRouter();
+  const searchParams = useSearchParams();
 
   const doctorId = params.id;
+  const queryDateParam = searchParams.get("date");
+  const queryTimeParam = searchParams.get("time");
 
   const [doctor, setDoctor] = useState<Doctor | null>(null);
   const [availability, setAvailability] = useState<Availability[]>([]);
+  const [liveQueue, setLiveQueue] = useState<LiveQueueSummary | null>(null);
+  const [loadingLiveQueue, setLoadingLiveQueue] = useState(true);
+  const prefillAppliedRef = useRef(false);
 
   // ✅ All hooks are INSIDE the component — fixed crash
   const [bookedSlots, setBookedSlots] = useState<string[]>([]);
@@ -85,12 +124,24 @@ export default function BookAppointmentPage() {
   const [paymentMethods, setPaymentMethods] = useState<PaymentMethod[]>([]);
   const [loadingPaymentMethods, setLoadingPaymentMethods] = useState(true);
   const [paymentError, setPaymentError] = useState("");
+  const [selectedPaymentMethod, setSelectedPaymentMethod] = useState<"cash" | "online">("cash");
+  const [paymentGatewayConfig, setPaymentGatewayConfig] = useState<{
+    online_payment_enabled: boolean;
+    provider: string | null;
+    message: string;
+  }>({
+    online_payment_enabled: false,
+    provider: null,
+    message: "Online payment gateway is not configured. Please use Cash at Clinic.",
+  });
 
   const [date, setDate] = useState("");
   const [time, setTime] = useState("");
   const [reason, setReason] = useState("");
   const [consultationMode, setConsultationMode] = useState<"in_person" | "online_video">("in_person");
   const [videoConsultationEnabled, setVideoConsultationEnabled] = useState(false);
+  const [videoHasTurn, setVideoHasTurn] = useState(false);
+  const [videoNotice, setVideoNotice] = useState("");
 
   const [loadingDoctor, setLoadingDoctor] = useState(true);
   const [loadingAvailability, setLoadingAvailability] = useState(true);
@@ -130,6 +181,8 @@ export default function BookAppointmentPage() {
 
         setDoctor(data.doctor);
         setVideoConsultationEnabled(Boolean(data.video_consultation_enabled));
+        setVideoHasTurn(Boolean(data.video_has_turn));
+        setVideoNotice(data.video_notice || "");
         if (!data.doctor?.can_book_video) {
           setConsultationMode("in_person");
         }
@@ -194,13 +247,14 @@ export default function BookAppointmentPage() {
         setLoadingPaymentMethods(true);
         setPaymentError("");
 
-        const response = await fetch(
-          `${API_URL}/api/guest/payment-methods/${doctorId}`
-        );
+        const [methodsRes, configRes] = await Promise.all([
+          fetch(`${API_URL}/api/guest/payment-methods/${doctorId}`),
+          fetch(`${API_URL}/api/payments/config`).catch(() => null),
+        ]);
 
-        const data = await response.json();
+        const data = await methodsRes.json();
 
-        if (!response.ok) {
+        if (!methodsRes.ok) {
           setPaymentError(
             data.message || "Unable to load payment methods"
           );
@@ -208,6 +262,20 @@ export default function BookAppointmentPage() {
         }
 
         setPaymentMethods(data.payment_methods || []);
+
+        if (configRes && configRes.ok) {
+          const configData = await configRes.json();
+          setPaymentGatewayConfig({
+            online_payment_enabled: Boolean(configData.online_payment_enabled),
+            provider: configData.provider || null,
+            message:
+              configData.message ||
+              "Online payment gateway is not configured. Please use Cash at Clinic.",
+          });
+          if (!configData.online_payment_enabled) {
+            setSelectedPaymentMethod("cash");
+          }
+        }
       } catch (err) {
         console.error("Payment methods fetch error:", err);
         setPaymentError("Unable to load payment methods");
@@ -219,19 +287,36 @@ export default function BookAppointmentPage() {
     fetchPaymentMethods();
   }, [doctorId]);
 
+  const fetchLiveQueueStatus = useCallback(async () => {
+    if (!doctorId) return;
+    try {
+      setLoadingLiveQueue(true);
+      const response = await fetch(`${API_URL}/api/doctors/${doctorId}/live-queue`);
+      if (response.ok) {
+        const data = await response.json();
+        if (data.success) {
+          setLiveQueue(data);
+        }
+      }
+    } catch (err) {
+      console.error("Booking live queue fetch error:", err);
+    } finally {
+      setLoadingLiveQueue(false);
+    }
+  }, [doctorId]);
+
+  useEffect(() => {
+    void Promise.resolve().then(() => {
+      void fetchLiveQueueStatus();
+    });
+  }, [fetchLiveQueueStatus]);
+
   // ==========================================
-  // Today's Date
+  // Today's Date (Pakistan Standard Time - Asia/Karachi)
   // ==========================================
 
-  const today = useMemo(() => {
-    const currentDate = new Date();
-
-    const year = currentDate.getFullYear();
-    const month = String(currentDate.getMonth() + 1).padStart(2, "0");
-    const day = String(currentDate.getDate()).padStart(2, "0");
-
-    return `${year}-${month}-${day}`;
-  }, []);
+  const today = useMemo(() => getTodayString(), []);
+  const isAcceptingAppointments = liveQueue?.accepting_appointments !== false;
 
   // ==========================================
   // Selected Day Availability
@@ -240,8 +325,8 @@ export default function BookAppointmentPage() {
   const selectedDayAvailability = useMemo(() => {
     if (!date) return null;
 
-    const selectedDate = new Date(`${date}T00:00:00`);
-    const dayOfWeek = selectedDate.getDay();
+    const selectedDate = new Date(`${date}T00:00:00Z`);
+    const dayOfWeek = selectedDate.getUTCDay();
 
     return (
       availability.find(
@@ -284,63 +369,123 @@ export default function BookAppointmentPage() {
   }, [selectedDayAvailability]);
 
   // ==========================================
-  // ✅ Available Slots = All Slots - Booked Slots (actually used in the select)
+  // Available Slots = Future PKT Slots - Booked Slots
   // ==========================================
 
   const availableTimeSlots = useMemo(() => {
-    return timeSlots.filter((slot) => !bookedSlots.includes(slot));
-  }, [timeSlots, bookedSlots]);
+    const pktNow = getCurrentPktHHMM();
+    const pktToday = getTodayString();
+    return timeSlots.filter((slot) => {
+      if (bookedSlots.includes(slot)) return false;
+      if (date && date === pktToday && slot <= pktNow) return false;
+      return true;
+    });
+  }, [timeSlots, bookedSlots, date]);
 
   // ==========================================
   // Handle Date Change
   // ==========================================
 
-  const handleDateChange = async (selectedDate: string) => {
-    setDate(selectedDate);
-    setTime("");
-    setMessage("");
-    setError("");
-    setBookedSlots([]);
+  const handleDateChange = useCallback(
+    async (
+      selectedDate: string,
+      options: { preserveMessages?: boolean; preferredTime?: string | null } = {}
+    ) => {
+      setDate(selectedDate);
+      setTime("");
+      if (!options.preserveMessages) {
+        setMessage("");
+        setError("");
+      }
+      setBookedSlots([]);
 
-    if (!selectedDate) return;
+      if (!selectedDate) return;
 
-    const selected = new Date(`${selectedDate}T00:00:00`);
-    const dayOfWeek = selected.getDay();
-
-    const available = availability.some(
-      (item) => item.day_of_week === dayOfWeek && item.is_available
-    );
-
-    if (!available) {
-      setError(
-        "Doctor is not available on this day. Please select another date."
-      );
-      return;
-    }
-
-    // Get already booked slots
-    setLoadingBookedSlots(true);
-
-    try {
-      const response = await fetch(
-        `${API_URL}/api/doctors/${doctorId}/booked-slots?date=${selectedDate}`
-      );
-
-      const data = await response.json();
-
-      if (!response.ok) {
-        setError(data.message || "Unable to load booked slots.");
+      if (!isValidFutureOrTodayPktDate(selectedDate)) {
+        setError(
+          "Please select today or a future date in Pakistan Standard Time."
+        );
         return;
       }
 
-      setBookedSlots(data.booked_slots || []);
-    } catch (error) {
-      console.error("Booked slots fetch error:", error);
-      setError("Unable to check booked appointment slots.");
-    } finally {
-      setLoadingBookedSlots(false);
-    }
-  };
+      const selected = new Date(`${selectedDate}T00:00:00Z`);
+      const dayOfWeek = selected.getUTCDay();
+
+      const matchingDay = availability.find(
+        (item) => item.day_of_week === dayOfWeek && item.is_available
+      );
+
+      if (!matchingDay) {
+        if (!options.preserveMessages) {
+          setError(
+            "Doctor is not available on this day. Please select another date."
+          );
+        }
+        return;
+      }
+
+      setLoadingBookedSlots(true);
+
+      try {
+        const response = await fetch(
+          `${API_URL}/api/doctors/${doctorId}/booked-slots?date=${selectedDate}`
+        );
+
+        const data = await response.json();
+
+        if (!response.ok) {
+          if (!options.preserveMessages) {
+            setError(data.message || "Unable to load booked slots.");
+          }
+          return;
+        }
+
+        const fetchedBooked: string[] = data.booked_slots || [];
+        setBookedSlots(fetchedBooked);
+
+        if (options.preferredTime && /^\d{2}:\d{2}/.test(options.preferredTime)) {
+          const cleanPref = options.preferredTime.slice(0, 5);
+          const pktToday = getTodayString();
+          const pktNow = getCurrentPktHHMM();
+          const isSlotInDayWindow =
+            cleanPref >= matchingDay.start_time.slice(0, 5) &&
+            cleanPref < matchingDay.end_time.slice(0, 5);
+          const isPastToday = selectedDate === pktToday && cleanPref <= pktNow;
+          if (isSlotInDayWindow && !isPastToday && !fetchedBooked.includes(cleanPref)) {
+            setTime(cleanPref);
+          }
+        }
+      } catch (err) {
+        console.error("Booked slots fetch error:", err);
+        if (!options.preserveMessages) {
+          setError("Unable to check booked appointment slots.");
+        }
+      } finally {
+        setLoadingBookedSlots(false);
+      }
+    },
+    [availability, doctorId]
+  );
+
+  // Prefill optional ?date= (and ?time=) safely after availability loads
+  useEffect(() => {
+    if (loadingDoctor || loadingAvailability || prefillAppliedRef.current) return;
+    prefillAppliedRef.current = true;
+
+    if (!queryDateParam) return;
+    const trimmed = queryDateParam.trim();
+
+    void Promise.resolve().then(() => {
+      if (!isValidFutureOrTodayPktDate(trimmed)) {
+        setError(
+          "The preselected appointment date is invalid or has already passed. Please choose today or a future date."
+        );
+        return;
+      }
+
+      void handleDateChange(trimmed, { preferredTime: queryTimeParam });
+    });
+  }, [loadingDoctor, loadingAvailability, queryDateParam, queryTimeParam, handleDateChange]);
 
   // ==========================================
   // Determine if Doctor is Unavailable (Trigger for Alternatives)
@@ -348,11 +493,12 @@ export default function BookAppointmentPage() {
 
   const isDoctorUnavailable = useMemo(() => {
     if (loadingDoctor || loadingAvailability) return false;
+    if (!isAcceptingAppointments) return true;
     // Condition 1: Doctor has no configured schedule at all
     if (availability.length === 0) return true;
     // Condition 2: Date selected and doctor does not work on that day of week
     if (date && !selectedDayAvailability) return true;
-    // Condition 3: Date selected, slots loaded, and all are booked
+    // Condition 3: Date selected, slots loaded, and all remaining slots are booked or passed
     if (
       date &&
       !loadingBookedSlots &&
@@ -365,6 +511,7 @@ export default function BookAppointmentPage() {
   }, [
     loadingDoctor,
     loadingAvailability,
+    isAcceptingAppointments,
     availability.length,
     date,
     selectedDayAvailability,
@@ -428,16 +575,24 @@ export default function BookAppointmentPage() {
   useEffect(() => {
     if (!doctorId || loadingDoctor || loadingAvailability) return;
 
-    if (isDoctorUnavailable) {
-      if (alternativesTargetDate) {
-        fetchAlternatives(alternativesTargetDate);
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (cancelled) return;
+      if (isDoctorUnavailable) {
+        if (alternativesTargetDate) {
+          void fetchAlternatives(alternativesTargetDate);
+        }
+      } else {
+        latestAlternativesRequestId.current++;
+        setAlternatives([]);
+        setAlternativesError("");
+        setLoadingAlternatives(false);
       }
-    } else {
-      latestAlternativesRequestId.current++;
-      setAlternatives([]);
-      setAlternativesError("");
-      setLoadingAlternatives(false);
-    }
+    });
+
+    return () => {
+      cancelled = true;
+    };
   }, [
     doctorId,
     isDoctorUnavailable,
@@ -457,8 +612,15 @@ export default function BookAppointmentPage() {
     setMessage("");
     setError("");
 
-    if (!date) {
-      setError("Please select an appointment date.");
+    if (!isAcceptingAppointments) {
+      setError(
+        "This doctor is currently not accepting new appointments. Please check back later or choose another specialist below."
+      );
+      return;
+    }
+
+    if (!date || !isValidFutureOrTodayPktDate(date)) {
+      setError("Please select today or an upcoming appointment date (Pakistan Standard Time).");
       return;
     }
 
@@ -504,6 +666,7 @@ export default function BookAppointmentPage() {
           appointment_time: time,
           reason: reason,
           consultation_mode: doctor?.can_book_video ? consultationMode : "in_person",
+          payment_method: selectedPaymentMethod,
         }),
       });
 
@@ -522,22 +685,31 @@ export default function BookAppointmentPage() {
 
       if (!response.ok) {
         setError(data.message || "Booking failed");
-        if (response.status === 409 && date) {
-          handleDateChange(date);
+        if (response.status === 409) {
+          void fetchLiveQueueStatus();
+          if (date) {
+            void handleDateChange(date, { preserveMessages: true });
+          }
         }
         return;
       }
 
-      // Success — show assigned queue token and link
+      // Success — show assigned queue token and fee/payment reference
       const tokenNum = data.appointment?.token_number;
       const bookedMode =
         data.appointment?.consultation_mode === "online_video"
           ? "Online Video Consultation"
           : "In-Person Visit";
+      const feeText = formatCurrencyPkr(
+        data.appointment?.consultation_fee ?? doctor?.consultation_fee ?? 0
+      );
+      const refText = data.appointment?.payment_reference
+        ? ` Reference: ${data.appointment.payment_reference}.`
+        : "";
       setMessage(
         tokenNum
-          ? `${bookedMode} booked successfully! Your Queue Token is #${tokenNum}. You can track your appointment status on your dashboard.`
-          : `${bookedMode} booked successfully! Your appointment is pending confirmation.`
+          ? `${bookedMode} booked successfully! Your Queue Token is #${tokenNum}. Consultation Fee: ${feeText} (Cash at Clinic — Pending).${refText}`
+          : `${bookedMode} booked successfully! Consultation Fee: ${feeText}.${refText}`
       );
 
       setDate("");
@@ -638,9 +810,17 @@ export default function BookAppointmentPage() {
               Booking Appointment
             </span>
 
-            <h1 className="text-2xl sm:text-3xl font-extrabold text-[#1E293B] tracking-tight mt-1.5 break-words">
-              {doctor?.name}
-            </h1>
+            <div className="flex flex-wrap items-center gap-2 mt-1.5">
+              <h1 className="text-2xl sm:text-3xl font-extrabold text-[#1E293B] tracking-tight break-words">
+                {doctor?.name}
+              </h1>
+              {doctor?.is_verified &&
+                (!doctor?.verification_status || doctor.verification_status === "approved") && (
+                  <span className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700">
+                    ✓ PMDC Verified
+                  </span>
+                )}
+            </div>
 
             <p className="text-xs sm:text-sm font-semibold text-teal-700 mt-1">
               {doctor?.specialization}
@@ -651,7 +831,44 @@ export default function BookAppointmentPage() {
             <p className="text-sm sm:text-base text-slate-800 font-bold mt-3">
               Consultation Fee: <span className="text-[#0F766E]">Rs. {parseFloat(doctor?.consultation_fee || "0").toLocaleString()}</span>
             </p>
+
+            {/* Live Booking Acceptance & Queue Summary */}
+            {!loadingLiveQueue && liveQueue && (
+              <div className="mt-4 flex flex-wrap items-center gap-2">
+                <span
+                  className={`inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-bold ${
+                    liveQueue.accepting_appointments === false
+                      ? "bg-rose-50 border-rose-200 text-rose-800"
+                      : "bg-emerald-50 border-emerald-200 text-emerald-800"
+                  }`}
+                >
+                  <span
+                    className={`h-2 w-2 rounded-full ${
+                      liveQueue.accepting_appointments === false ? "bg-rose-500" : "bg-emerald-500"
+                    }`}
+                  />
+                  {liveQueue.accepting_appointments === false
+                    ? "Not Accepting New Appointments"
+                    : "Accepting New Appointments"}
+                </span>
+
+                {liveQueue.accepting_appointments !== false && (
+                  <span className="inline-flex items-center rounded-full bg-slate-100 border border-slate-200 px-3 py-1 text-xs font-semibold text-slate-700">
+                    {liveQueue.is_clinic_open
+                      ? `Clinic Open · ~${liveQueue.estimated_wait_minutes ?? 0} min est. wait`
+                      : `Avg. ${liveQueue.avg_consultation_minutes ?? 15} mins/visit`}
+                  </span>
+                )}
+              </div>
+            )}
           </div>
+
+          {/* Paused Appointment Notice */}
+          {!loadingLiveQueue && !isAcceptingAppointments && (
+            <div className="rounded-2xl bg-amber-50 border border-amber-200 p-4 sm:p-5 text-xs sm:text-sm text-amber-900 mb-6">
+              <strong>New Bookings Paused:</strong> This doctor is currently not accepting new appointments. Existing appointments remain unaffected, or you can pick an available specialist below.
+            </div>
+          )}
 
           {/* Availability Loading */}
           {loadingAvailability ? (
@@ -746,15 +963,24 @@ export default function BookAppointmentPage() {
                     {doctor?.can_book_video
                       ? "Consult with the doctor via embedded video inside Doctor Markaz."
                       : !videoConsultationEnabled
-                      ? "Online video prototype is disabled on this deployment."
+                      ? "Online video consultations are currently disabled on this deployment."
                       : "This doctor is currently accepting In-Person clinic visits only."}
                   </p>
                 </button>
               </div>
 
               {consultationMode === "online_video" && doctor?.can_book_video && (
-                <div className="mt-2.5 rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-900 leading-relaxed">
-                  <strong>Prototype Notice:</strong> Online video calls use public Jitsi (meet.jit.si) for testing only and are not approved for real patient consultations. Your chosen slot is reserved to prevent double-booking.
+                <div
+                  data-testid="booking-video-notice"
+                  className={`mt-2.5 rounded-xl border px-3.5 py-2.5 text-xs leading-relaxed ${
+                    videoHasTurn
+                      ? "border-teal-200 bg-teal-50 text-teal-900"
+                      : "border-amber-200 bg-amber-50 text-amber-900"
+                  }`}
+                >
+                  {videoNotice ||
+                    "Native WebRTC P2P mode (public STUN only): TURN relay credentials are not configured in this environment. Calls on strict symmetric NATs, hospital firewalls, or carrier CGNAT may fail to connect without an external TURN server."}{" "}
+                  Your chosen slot is reserved to prevent double-booking.
                 </div>
               )}
             </div>
@@ -771,11 +997,17 @@ export default function BookAppointmentPage() {
                 onChange={(e) => handleDateChange(e.target.value)}
                 required
                 min={today}
-                disabled={loadingAvailability || availability.length === 0}
+                disabled={loadingAvailability || availability.length === 0 || !isAcceptingAppointments}
                 className="w-full min-h-[44px] rounded-xl border border-slate-300 bg-white px-4 py-3 text-base sm:text-sm text-[#1E293B] outline-none transition focus:border-[#0F766E] focus:ring-4 focus:ring-teal-500/10 disabled:bg-slate-100 disabled:cursor-not-allowed"
               />
 
-              {date && !selectedDayAvailability && (
+              {date && !isValidFutureOrTodayPktDate(date) && (
+                <p className="text-xs sm:text-sm text-rose-600 font-semibold mt-2">
+                  Past dates cannot be booked. Please pick today or a future date.
+                </p>
+              )}
+
+              {date && isValidFutureOrTodayPktDate(date) && !selectedDayAvailability && (
                 <p className="text-xs sm:text-sm text-rose-600 font-semibold mt-2">
                   Doctor is not available on this day. Please pick another day.
                 </p>
@@ -799,19 +1031,25 @@ export default function BookAppointmentPage() {
                   onChange={(e) => setTime(e.target.value)}
                   required
                   disabled={
+                    !isAcceptingAppointments ||
                     !date ||
+                    !isValidFutureOrTodayPktDate(date) ||
                     !selectedDayAvailability ||
                     availableTimeSlots.length === 0
                   }
                   className="w-full min-h-[44px] rounded-xl border border-slate-300 bg-white px-4 py-3 text-base sm:text-sm text-[#1E293B] outline-none transition focus:border-[#0F766E] focus:ring-4 focus:ring-teal-500/10 disabled:bg-slate-100 disabled:cursor-not-allowed"
                 >
                   <option value="">
-                    {!date
+                    {!isAcceptingAppointments
+                      ? "Bookings paused by doctor"
+                      : !date
                       ? "First select a date above"
                       : !selectedDayAvailability
                       ? "Doctor unavailable on this day"
                       : availableTimeSlots.length === 0
-                      ? "All slots are booked for this day"
+                      ? date === today
+                        ? "No remaining slots left today"
+                        : "All slots are booked for this day"
                       : "Select available time slot"}
                   </option>
 
@@ -1002,9 +1240,87 @@ export default function BookAppointmentPage() {
                 </span>
               </div>
 
-              <p className="text-xs text-slate-500 mb-4 leading-relaxed">
-                Pay directly to the doctor upon consultation or using their listed accounts:
+              <p className="text-xs text-slate-500 mb-3 leading-relaxed">
+                Select how you will pay the consultation fee ({formatCurrencyPkr(doctor?.consultation_fee)}):
               </p>
+
+              {/* Selectable Payment Option */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-4">
+                <label
+                  className={`flex items-start gap-3 rounded-xl border p-3.5 cursor-pointer transition ${
+                    selectedPaymentMethod === "cash"
+                      ? "border-[#0F766E] bg-white ring-2 ring-teal-500/20"
+                      : "border-slate-200 bg-white hover:border-slate-300"
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="payment_method"
+                    value="cash"
+                    checked={selectedPaymentMethod === "cash"}
+                    onChange={() => setSelectedPaymentMethod("cash")}
+                    className="mt-1 accent-[#0F766E]"
+                  />
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2">
+                      <span className="text-xs sm:text-sm font-bold text-slate-900">
+                        Cash at Clinic
+                      </span>
+                      <span className="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-bold text-emerald-800">
+                        Available
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[11px] text-slate-500 leading-relaxed">
+                      Pay {formatCurrencyPkr(doctor?.consultation_fee)} in cash at reception. Starts as pending until confirmed.
+                    </p>
+                  </div>
+                </label>
+
+                <label
+                  className={`flex items-start gap-3 rounded-xl border p-3.5 transition ${
+                    paymentGatewayConfig.online_payment_enabled
+                      ? selectedPaymentMethod === "online"
+                        ? "border-[#0F766E] bg-white ring-2 ring-teal-500/20 cursor-pointer"
+                        : "border-slate-200 bg-white hover:border-slate-300 cursor-pointer"
+                      : "border-slate-200 bg-slate-100/80 opacity-75 cursor-not-allowed"
+                  }`}
+                >
+                  <input
+                    type="radio"
+                    name="payment_method"
+                    value="online"
+                    disabled={!paymentGatewayConfig.online_payment_enabled}
+                    checked={selectedPaymentMethod === "online"}
+                    onChange={() => {
+                      if (paymentGatewayConfig.online_payment_enabled) {
+                        setSelectedPaymentMethod("online");
+                      }
+                    }}
+                    className="mt-1 accent-[#0F766E]"
+                  />
+                  <div className="min-w-0">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <span className="text-xs sm:text-sm font-bold text-slate-900">
+                        Online Payment
+                      </span>
+                      <span
+                        className={`rounded-full px-2 py-0.5 text-[10px] font-bold ${
+                          paymentGatewayConfig.online_payment_enabled
+                            ? "bg-teal-100 text-[#0F766E]"
+                            : "bg-slate-200 text-slate-600"
+                        }`}
+                      >
+                        {paymentGatewayConfig.online_payment_enabled
+                          ? paymentGatewayConfig.provider || "Gateway Ready"
+                          : "Disabled / Not Configured"}
+                      </span>
+                    </div>
+                    <p className="mt-1 text-[11px] text-slate-500 leading-relaxed">
+                      {paymentGatewayConfig.message}
+                    </p>
+                  </div>
+                </label>
+              </div>
 
               {loadingPaymentMethods ? (
                 <div className="rounded-xl border border-slate-200 bg-white p-5 text-center">
@@ -1057,16 +1373,21 @@ export default function BookAppointmentPage() {
               type="submit"
               disabled={
                 booking ||
+                loadingLiveQueue ||
+                !isAcceptingAppointments ||
                 loadingAvailability ||
                 loadingBookedSlots ||
                 availability.length === 0 ||
                 !date ||
+                !isValidFutureOrTodayPktDate(date) ||
                 !time ||
                 !selectedDayAvailability
               }
               className="w-full min-h-[44px] rounded-xl bg-[#0F766E] hover:bg-[#115E59] px-6 py-3.5 text-sm font-bold text-white shadow-md shadow-teal-700/20 transition active:scale-[0.99] disabled:cursor-not-allowed disabled:opacity-60 cursor-pointer flex items-center justify-center gap-2"
             >
-              {booking ? (
+              {!isAcceptingAppointments ? (
+                <span>Doctor Not Accepting New Appointments</span>
+              ) : booking ? (
                 <>
                   <div className="h-4 w-4 rounded-full border-2 border-white/30 border-t-white animate-spin" />
                   <span>Confirming Appointment...</span>

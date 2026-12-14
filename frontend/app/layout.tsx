@@ -20,9 +20,9 @@ export const viewport: Viewport = {
 };
 
 export const metadata: Metadata = {
-  title: "Doctor Markaz — Find & Book Doctors Near You",
+  title: "Doctor Markaz — Peshawar's Online Healthcare Platform",
   description:
-    "Doctor Markaz is a simple healthcare appointment platform. Find verified doctors by area and specialization in KPK, Pakistan, and book appointments online.",
+    "Doctor Markaz is Peshawar's online healthcare appointment platform. Find PMDC-verified doctors by Peshawar locality and specialization, and book clinic or video appointments.",
 };
 
 export default function RootLayout({

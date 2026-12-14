@@ -186,7 +186,7 @@ export default function RegisterPage() {
                 Doctor <span className="text-[#0F766E]">Markaz</span>
               </span>
               <span className="text-[10px] font-bold text-teal-700 uppercase tracking-widest block mt-1">
-                KPK Healthcare Portal
+                Peshawar Healthcare Portal
               </span>
             </div>
           </Link>

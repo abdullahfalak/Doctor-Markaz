@@ -18,7 +18,7 @@ export type PatientProfileUser = {
 type PatientProfileSectionProps = {
   initialUser: PatientProfileUser | null;
   onProfileUpdated: (updatedUser: PatientProfileUser, newToken?: string) => void;
-  onUnauthorized: () => void;
+  onUnauthorized: (reason?: string) => void;
 };
 
 function IconUserCircle({ className = "w-5 h-5" }: { className?: string }) {
@@ -340,6 +340,17 @@ export function PatientProfileSection({
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
+
+      if (data.session_revoked) {
+        localStorage.removeItem("doctorMarkazToken");
+        localStorage.removeItem("doctorMarkazUser");
+        setPasswordSuccess(
+          data.message || "Password updated successfully. Redirecting to login..."
+        );
+        onUnauthorized("password_changed");
+        return;
+      }
+
       setPasswordSuccess(data.message || "Password updated successfully.");
     } catch {
       setPasswordError("Unable to connect to server. Please try again.");

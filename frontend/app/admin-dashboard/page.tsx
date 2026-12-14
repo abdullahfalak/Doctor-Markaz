@@ -12,6 +12,7 @@ import {
   getImageUrl,
 } from "@/lib/api";
 import { AdminVerificationSection } from "@/components/AdminVerificationSection";
+import AdminPaymentsSection from "@/components/AdminPaymentsSection";
 
 type Stats = {
   total_doctors: number;
@@ -24,6 +25,7 @@ type Stats = {
 
 type Doctor = {
   id: number;
+  user_id?: number;
   name: string;
   phone: string;
   email: string | null;
@@ -43,6 +45,7 @@ type Doctor = {
 
 type Patient = {
   id: number;
+  user_id?: number;
   name: string;
   phone: string;
   email: string | null;
@@ -153,6 +156,92 @@ export default function AdminDashboard() {
     appointmentCount: number;
   } | null>(null);
   const [deletingDoctor, setDeletingDoctor] = useState(false);
+
+  // ── Pilot Admin-Assisted Password Reset state ─────────────────
+  const [resetTarget, setResetTarget] = useState<{
+    userId: number;
+    name: string;
+    role: "doctor" | "patient";
+  } | null>(null);
+  const [resetTempPassword, setResetTempPassword] = useState("");
+  const [resetConfirmPassword, setResetConfirmPassword] = useState("");
+  const [resettingPassword, setResettingPassword] = useState(false);
+  const [resetError, setResetError] = useState("");
+
+  const openResetPasswordModal = (target: {
+    userId: number;
+    name: string;
+    role: "doctor" | "patient";
+  }) => {
+    setResetTarget(target);
+    setResetTempPassword("");
+    setResetConfirmPassword("");
+    setResetError("");
+  };
+
+  const closeResetPasswordModal = () => {
+    setResetTarget(null);
+    setResetTempPassword("");
+    setResetConfirmPassword("");
+    setResetError("");
+  };
+
+  const handleAdminResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!resetTarget) return;
+
+    setResetError("");
+    if (resetTempPassword.length < 8 || resetTempPassword.length > 128 || !resetTempPassword.trim()) {
+      setResetError("Temporary password must be between 8 and 128 characters.");
+      return;
+    }
+    if (resetTempPassword !== resetConfirmPassword) {
+      setResetError("Passwords do not match.");
+      return;
+    }
+
+    const token = getToken();
+    if (!token) {
+      router.push("/login");
+      return;
+    }
+
+    try {
+      setResettingPassword(true);
+      const res = await fetch(
+        `${API_URL}/api/admin/users/${resetTarget.userId}/reset-password`,
+        {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            Authorization: `Bearer ${token}`,
+          },
+          body: JSON.stringify({ new_password: resetTempPassword }),
+        }
+      );
+
+      if (res.status === 401 || res.status === 403) {
+        router.push("/login");
+        return;
+      }
+
+      const data = await res.json();
+      if (!res.ok) {
+        setResetError(data.message || "Failed to reset user password.");
+        return;
+      }
+
+      setMessage(
+        `Temporary password set for ${resetTarget.name}. Active sessions have been signed out.`
+      );
+      closeResetPasswordModal();
+    } catch (err) {
+      console.error("Reset password error:", err);
+      setResetError("Unable to reach server while resetting password.");
+    } finally {
+      setResettingPassword(false);
+    }
+  };
 
   const getToken = useCallback((): string | null => {
     if (typeof window === "undefined") return null;
@@ -1121,6 +1210,15 @@ export default function AdminDashboard() {
         {/* Doctor PMDC Verification Queue */}
         <AdminVerificationSection onVerificationChanged={() => loadDashboard(true)} />
 
+        {/* Payment Monitoring & Cash Reconciliation */}
+        <AdminPaymentsSection
+          onUnauthorized={() => {
+            localStorage.removeItem("doctorMarkazToken");
+            localStorage.removeItem("doctorMarkazUser");
+            router.push("/login");
+          }}
+        />
+
         {/* Doctor Management */}
         <section className="mb-8 sm:mb-10 overflow-hidden rounded-2xl sm:rounded-3xl border border-slate-200/80 bg-white shadow-sm">
           <div className="flex flex-col gap-3 sm:gap-4 border-b border-slate-100 p-4 sm:px-6 sm:py-5 sm:flex-row sm:items-center sm:justify-between">
@@ -1260,6 +1358,22 @@ export default function AdminDashboard() {
                           >
                             Delete
                           </button>
+
+                          {typeof doctor.user_id === "number" && doctor.user_id > 0 && (
+                            <button
+                              type="button"
+                              onClick={() =>
+                                openResetPasswordModal({
+                                  userId: doctor.user_id as number,
+                                  name: doctor.name,
+                                  role: "doctor",
+                                })
+                              }
+                              className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-800 transition hover:bg-amber-100 cursor-pointer"
+                            >
+                              Reset PW
+                            </button>
+                          )}
                         </div>
                       </td>
                     </tr>
@@ -1283,7 +1397,7 @@ export default function AdminDashboard() {
             <table className="w-full text-left">
               <thead className="bg-slate-50 border-b border-slate-200/70">
                 <tr>
-                  {["Name", "Phone", "Email", "Registered"].map((heading) => (
+                  {["Name", "Phone", "Email", "Registered", "Actions"].map((heading) => (
                     <th
                       key={heading}
                       className="whitespace-nowrap px-4 sm:px-6 py-3.5 text-xs font-bold uppercase tracking-wider text-slate-600"
@@ -1297,7 +1411,7 @@ export default function AdminDashboard() {
               <tbody className="divide-y divide-slate-100">
                 {patients.length === 0 ? (
                   <tr>
-                    <td colSpan={4} className="px-6 py-8 text-center text-xs sm:text-sm text-slate-400">
+                    <td colSpan={5} className="px-6 py-8 text-center text-xs sm:text-sm text-slate-400">
                       No patients found.
                     </td>
                   </tr>
@@ -1315,6 +1429,25 @@ export default function AdminDashboard() {
                       </td>
                       <td className="whitespace-nowrap px-4 sm:px-6 py-3.5 text-xs text-slate-500">
                         {formatDate(patient.created_at)}
+                      </td>
+                      <td className="whitespace-nowrap px-4 sm:px-6 py-3.5">
+                        {typeof patient.user_id === "number" && patient.user_id > 0 ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              openResetPasswordModal({
+                                userId: patient.user_id as number,
+                                name: patient.name,
+                                role: "patient",
+                              })
+                            }
+                            className="rounded-lg border border-amber-200 bg-amber-50 px-3 py-1.5 text-xs font-bold text-amber-800 transition hover:bg-amber-100 cursor-pointer"
+                          >
+                            Reset PW
+                          </button>
+                        ) : (
+                          <span className="text-xs text-slate-400">—</span>
+                        )}
                       </td>
                     </tr>
                   ))
@@ -1563,10 +1696,10 @@ export default function AdminDashboard() {
           <section className="overflow-hidden rounded-2xl sm:rounded-3xl border border-slate-200/80 bg-white shadow-sm">
             <div className="border-b border-slate-100 p-4 sm:px-6 sm:py-5">
               <h2 className="text-lg sm:text-xl font-bold text-[#1E293B]">
-                Manage Areas
+                Manage Peshawar Areas
               </h2>
               <p className="mt-0.5 text-xs text-slate-500">
-                Add, edit, or remove service areas.
+                Add, edit, or remove Peshawar localities (e.g. Hayatabad, University Town, Saddar, Peshawar Cantt, Dabgari Gardens, Board Bazaar, Peshawar City). Legacy non-Peshawar areas remain hidden from public search.
               </p>
             </div>
 
@@ -1596,7 +1729,7 @@ export default function AdminDashboard() {
                   value={areaInput}
                   onChange={(e) => setAreaInput(e.target.value)}
                   onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); void addArea(); }}}
-                  placeholder="New area name"
+                  placeholder="New Peshawar locality (e.g. Hayatabad)"
                   className="flex-1 min-h-[44px] rounded-xl border border-slate-300 px-3.5 py-2.5 text-base sm:text-sm text-[#1E293B] focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-teal-100"
                 />
                 <button
@@ -1948,7 +2081,7 @@ export default function AdminDashboard() {
 
                 <div>
                   <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
-                    Area *
+                    Peshawar Area *
                   </label>
                   <select
                     name="area_id"
@@ -1957,7 +2090,7 @@ export default function AdminDashboard() {
                     required
                     className="w-full min-h-[44px] rounded-xl border border-slate-300 bg-white px-4 py-2.5 text-base sm:text-sm text-[#1E293B] focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-teal-100"
                   >
-                    <option value="">Select Area</option>
+                    <option value="">Select Peshawar Area</option>
                     {areas.map((item) => (
                       <option key={item.id} value={item.id}>
                         {item.name}
@@ -2033,7 +2166,7 @@ export default function AdminDashboard() {
                     name="address"
                     value={doctorForm.address}
                     onChange={handleDoctorInput}
-                    placeholder="Complete clinic address"
+                    placeholder="Complete clinic address in Peshawar (e.g. Dabgari Gardens, Peshawar)"
                     className="w-full min-h-[44px] rounded-xl border border-slate-300 px-4 py-2.5 text-base sm:text-sm text-[#1E293B] focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-teal-100"
                   />
                 </div>
@@ -2133,6 +2266,93 @@ export default function AdminDashboard() {
                     : editingDoctorId !== null
                     ? "Save Changes"
                     : "Add Doctor"}
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {resetTarget && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-md rounded-2xl sm:rounded-3xl bg-white shadow-2xl overflow-hidden">
+            <div className="border-b border-slate-100 p-4 sm:px-6 sm:py-5 flex items-center justify-between gap-3">
+              <div>
+                <h2 className="text-lg font-bold text-[#1E293B]">
+                  Pilot Account Password Reset
+                </h2>
+                <p className="mt-0.5 text-xs text-slate-500">
+                  Set a temporary password for {resetTarget.name} ({resetTarget.role}).
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={closeResetPasswordModal}
+                disabled={resettingPassword}
+                className="w-9 h-9 flex items-center justify-center rounded-xl bg-slate-100 text-slate-500 hover:bg-slate-200 text-lg font-bold cursor-pointer"
+                aria-label="Close password reset modal"
+              >
+                ×
+              </button>
+            </div>
+
+            <form onSubmit={handleAdminResetPassword} className="p-4 sm:px-6 sm:py-5 space-y-4">
+              {resetError && (
+                <div className="rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-700">
+                  {resetError}
+                </div>
+              )}
+
+              <div className="rounded-xl border border-amber-200 bg-amber-50 px-3.5 py-2.5 text-xs text-amber-800 leading-relaxed">
+                Existing login sessions for this user will be immediately signed out. Share the
+                temporary password securely out-of-band and advise them to change it after sign-in.
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
+                  Temporary Password *
+                </label>
+                <input
+                  type="password"
+                  value={resetTempPassword}
+                  onChange={(e) => setResetTempPassword(e.target.value)}
+                  required
+                  minLength={8}
+                  placeholder="Minimum 8 characters"
+                  className="w-full min-h-[44px] rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-[#1E293B] focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-teal-100"
+                />
+              </div>
+
+              <div>
+                <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
+                  Confirm Temporary Password *
+                </label>
+                <input
+                  type="password"
+                  value={resetConfirmPassword}
+                  onChange={(e) => setResetConfirmPassword(e.target.value)}
+                  required
+                  minLength={8}
+                  placeholder="Re-enter temporary password"
+                  className="w-full min-h-[44px] rounded-xl border border-slate-300 px-3.5 py-2.5 text-sm text-[#1E293B] focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-teal-100"
+                />
+              </div>
+
+              <div className="flex flex-col-reverse sm:flex-row justify-end gap-2.5 pt-2">
+                <button
+                  type="button"
+                  onClick={closeResetPasswordModal}
+                  disabled={resettingPassword}
+                  className="w-full sm:w-auto min-h-[44px] rounded-xl border border-slate-300 px-4 py-2 text-xs sm:text-sm font-bold text-slate-700 hover:bg-slate-50 cursor-pointer"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={resettingPassword}
+                  className="w-full sm:w-auto min-h-[44px] rounded-xl bg-[#0F766E] hover:bg-[#115E59] px-5 py-2 text-xs sm:text-sm font-bold text-white shadow-sm disabled:opacity-50 cursor-pointer"
+                >
+                  {resettingPassword ? "Resetting..." : "Set Temporary Password"}
                 </button>
               </div>
             </form>

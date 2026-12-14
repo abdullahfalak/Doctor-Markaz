@@ -78,10 +78,12 @@ function LoginForm() {
   const router = useRouter();
   const searchParams = useSearchParams();
   const redirect = searchParams.get("redirect");
+  const reason = searchParams.get("reason");
 
   const [phone, setPhone] = useState("");
   const [password, setPassword] = useState("");
   const [showPassword, setShowPassword] = useState(false);
+  const [showRecoveryHelp, setShowRecoveryHelp] = useState(false);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
@@ -149,7 +151,7 @@ function LoginForm() {
                 Doctor <span className="text-[#0F766E]">Markaz</span>
               </span>
               <span className="text-[10px] font-bold text-teal-700 uppercase tracking-widest block mt-1">
-                KPK Healthcare Portal
+                Peshawar Healthcare Portal
               </span>
             </div>
           </Link>
@@ -165,6 +167,17 @@ function LoginForm() {
         {/* Elevated Form Card */}
         <div className="bg-white rounded-2xl sm:rounded-3xl border border-slate-200/80 shadow-xl shadow-slate-200/50 p-5 sm:p-8">
           
+          {/* Post-password-change notice */}
+          {reason === "password_changed" && !error && (
+            <div className="mb-6 rounded-2xl bg-teal-50 border border-teal-200 p-4 text-xs font-semibold text-[#0F766E] flex items-start gap-2.5 break-words">
+              <IconShieldCheck className="w-4 h-4 text-[#0F766E] shrink-0 mt-0.5" />
+              <div className="flex-1 leading-relaxed break-words">
+                Your password was changed and previous sessions were signed out. Please sign in
+                again with your new password.
+              </div>
+            </div>
+          )}
+
           {/* Error Banner */}
           {error && (
             <div className="mb-6 rounded-2xl bg-rose-50 border border-rose-200 p-4 text-xs font-semibold text-rose-700 flex items-start gap-2.5 break-words">
@@ -245,6 +258,30 @@ function LoginForm() {
                 <span>Sign In</span>
               )}
             </button>
+
+            {/* Pilot Account Recovery Notice */}
+            <div className="pt-1 text-center">
+              <button
+                type="button"
+                onClick={() => setShowRecoveryHelp((prev) => !prev)}
+                className="text-xs font-semibold text-[#0F766E] hover:text-[#115E59] hover:underline underline-offset-4 cursor-pointer"
+              >
+                {showRecoveryHelp ? "Hide Password Recovery Help" : "Forgot your password?"}
+              </button>
+
+              {showRecoveryHelp && (
+                <div className="mt-3 rounded-xl border border-amber-200 bg-amber-50/80 p-3.5 text-left text-xs text-amber-900 leading-relaxed">
+                  <p className="font-bold text-amber-950">
+                    Pilot Account Recovery (Admin-Assisted)
+                  </p>
+                  <p className="mt-1">
+                    Automated SMS/email OTP password reset is not active during this invite-only pilot.
+                    Please contact a Doctor Markaz administrator with your registered phone number to
+                    set a temporary password and sign out previous sessions.
+                  </p>
+                </div>
+              )}
+            </div>
 
           </form>
 

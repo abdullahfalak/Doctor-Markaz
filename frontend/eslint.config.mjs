@@ -12,6 +12,10 @@ const eslintConfig = defineConfig([
     "out/**",
     "build/**",
     "next-env.d.ts",
+    // Preserve non-production user backup artifacts without failing lint:
+    "book-page-backup.tsx",
+    "**/*.backup",
+    "**/*.bak",
   ]),
 ]);
 

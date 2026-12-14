@@ -195,6 +195,12 @@ export default function DoctorRegisterPage() {
       return;
     }
 
+    const parsedFee = consultationFee === "" ? 0 : Number(consultationFee);
+    if (!Number.isFinite(parsedFee) || parsedFee < 0 || parsedFee > 1000000) {
+      setError("Consultation fee must be between Rs. 0 and Rs. 1,000,000.");
+      return;
+    }
+
     try {
       setSubmitting(true);
       const res = await fetch(`${API_URL}/api/auth/doctor/register`, {
@@ -249,16 +255,16 @@ export default function DoctorRegisterPage() {
                 Doctor <span className="text-[#0F766E]">Markaz</span>
               </span>
               <span className="text-[10px] font-bold text-teal-700 uppercase tracking-widest block mt-1">
-                Practitioner Onboarding
+                Peshawar Practitioner Onboarding
               </span>
             </div>
           </Link>
 
           <h1 className="mt-5 text-2xl sm:text-3xl font-extrabold text-[#1E293B] tracking-tight">
-            Register Your Medical Practice
+            Register Your Medical Practice in Peshawar
           </h1>
           <p className="mt-1.5 text-xs sm:text-sm text-slate-500 max-w-xl mx-auto">
-            Create your doctor account and submit your PMDC registration details. After signup, upload your PMDC certificate for administrator review.
+            Create your Peshawar doctor account and submit your PMDC registration details. After signup, upload your PMDC certificate for administrator review.
           </p>
         </div>
 
@@ -492,7 +498,7 @@ export default function DoctorRegisterPage() {
 
                 <div>
                   <label htmlFor="doc-reg-area" className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
-                    Service Area <span className="text-rose-500">*</span>
+                    Peshawar Locality / Area <span className="text-rose-500">*</span>
                   </label>
                   <select
                     id="doc-reg-area"
@@ -503,7 +509,7 @@ export default function DoctorRegisterPage() {
                     className="w-full min-h-[44px] rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-base sm:text-sm text-[#1E293B] outline-none transition focus:border-[#0F766E] focus:bg-white focus:ring-4 focus:ring-teal-500/10"
                   >
                     <option value="">
-                      {loadingLookups ? "Loading areas..." : "Select area"}
+                      {loadingLookups ? "Loading Peshawar areas..." : "Select Peshawar area"}
                     </option>
                     {areas.map((a) => (
                       <option key={a.id} value={a.id}>
@@ -587,7 +593,7 @@ export default function DoctorRegisterPage() {
                     maxLength={1000}
                     value={address}
                     onChange={(e) => setAddress(e.target.value)}
-                    placeholder="Street / Phase / Sector"
+                    placeholder="e.g. Street 4, Phase 2, Hayatabad, Peshawar"
                     className="w-full min-h-[44px] rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-base sm:text-sm text-[#1E293B] outline-none transition focus:border-[#0F766E] focus:bg-white focus:ring-4 focus:ring-teal-500/10"
                   />
                 </div>

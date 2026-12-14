@@ -17,6 +17,8 @@ type QueueDoctor = {
   pmdc_expiry_date: string | null;
   verification_status: string;
   verification_submitted_at: string | null;
+  verified_at?: string | null;
+  last_reviewed_at?: string | null;
   document_count: number;
   days_until_expiry: number | null;
   expiry_alert_level: string | null;
@@ -24,12 +26,24 @@ type QueueDoctor = {
 
 type QueueCounts = {
   all: number;
+  not_submitted?: number;
   pending: number;
   under_review: number;
   approved: number;
   rejected: number;
+  resubmission_required?: number;
   suspended: number;
 };
+
+const REQUESTABLE_DOC_OPTIONS = [
+  { key: "pmdc_certificate", label: "PMDC Certificate" },
+  { key: "medical_degree", label: "Medical Degree" },
+  { key: "specialty_certificate", label: "Specialty Cert" },
+  { key: "cnic_front", label: "CNIC Front" },
+  { key: "cnic_back", label: "CNIC Back" },
+  { key: "clinic_license", label: "Clinic License" },
+  { key: "other", label: "Other Supporting" },
+];
 
 type DossierResponse = {
   official_pmdc_search_url: string;
@@ -43,6 +57,9 @@ type DossierResponse = {
     verified_at: string | null;
     rejection_reason: string | null;
     correction_notes: string | null;
+    requested_documents?: string[];
+    verification_feedback?: string | null;
+    last_reviewed_at?: string | null;
   };
   documents: {
     id: number;
@@ -68,16 +85,20 @@ type DossierResponse = {
 const STATUS_TABS = [
   { key: "pending", label: "Pending" },
   { key: "under_review", label: "Under Review" },
-  { key: "approved", label: "Approved" },
+  { key: "resubmission_required", label: "Resubmission Req." },
+  { key: "not_submitted", label: "Not Submitted" },
+  { key: "approved", label: "Verified" },
   { key: "rejected", label: "Rejected" },
   { key: "suspended", label: "Suspended" },
   { key: "all", label: "All" },
 ];
 
 const STATUS_STYLE: Record<string, string> = {
+  not_submitted: "bg-slate-100 text-slate-700 border-slate-300",
   pending: "bg-amber-50 text-amber-800 border-amber-200",
   under_review: "bg-sky-50 text-sky-800 border-sky-200",
   approved: "bg-emerald-50 text-emerald-800 border-emerald-200",
+  resubmission_required: "bg-orange-50 text-orange-800 border-orange-200",
   rejected: "bg-rose-50 text-rose-800 border-rose-200",
   suspended: "bg-rose-100 text-rose-900 border-rose-300",
 };
@@ -112,6 +133,7 @@ export function AdminVerificationSection({ onVerificationChanged }: AdminVerific
   const [actionMessage, setActionMessage] = useState("");
   const [decisionReason, setDecisionReason] = useState("");
   const [correctionNotes, setCorrectionNotes] = useState("");
+  const [requestedDocTypes, setRequestedDocTypes] = useState<string[]>([]);
   const [submittingDecision, setSubmittingDecision] = useState(false);
 
   const [previewDoc, setPreviewDoc] = useState<{
@@ -214,6 +236,7 @@ export function AdminVerificationSection({ onVerificationChanged }: AdminVerific
         setActionMessage("");
         setDecisionReason("");
         setCorrectionNotes("");
+        setRequestedDocTypes([]);
       }
       const res = await fetch(`${API_URL}/api/admin/verification/doctors/${doctorId}`, {
         headers: { Authorization: `Bearer ${token}` },
@@ -224,6 +247,9 @@ export function AdminVerificationSection({ onVerificationChanged }: AdminVerific
         return;
       }
       setDossier(data);
+      if (Array.isArray(data.doctor?.requested_documents)) {
+        setRequestedDocTypes(data.doctor.requested_documents);
+      }
     } catch {
       setError("Unable to open verification dossier.");
     } finally {
@@ -258,7 +284,12 @@ export function AdminVerificationSection({ onVerificationChanged }: AdminVerific
   };
 
   const submitDecision = async (
-    targetStatus: "under_review" | "approved" | "rejected" | "suspended",
+    targetStatus:
+      | "under_review"
+      | "approved"
+      | "rejected"
+      | "resubmission_required"
+      | "suspended",
     actionOverride?: string
   ) => {
     if (!dossier) return;
@@ -268,9 +299,33 @@ export function AdminVerificationSection({ onVerificationChanged }: AdminVerific
     setActionError("");
     setActionMessage("");
 
-    if ((targetStatus === "rejected" || targetStatus === "suspended") && decisionReason.trim().length < 5) {
-      setActionError("Please enter a clear reason (at least 5 characters) before rejecting or suspending.");
+    const explanation = decisionReason.trim() || correctionNotes.trim();
+    if (
+      (targetStatus === "rejected" ||
+        targetStatus === "resubmission_required" ||
+        targetStatus === "suspended") &&
+      explanation.length < 5
+    ) {
+      setActionError(
+        "Please enter a clear reason or instructions (at least 5 characters) before rejecting, requesting documents, or suspending."
+      );
       return;
+    }
+
+    if (
+      targetStatus === "approved" ||
+      targetStatus === "rejected" ||
+      targetStatus === "suspended"
+    ) {
+      const actionVerb =
+        targetStatus === "approved"
+          ? "approve and publicly verify"
+          : targetStatus === "rejected"
+          ? "reject"
+          : "suspend";
+      if (!confirm(`Confirm you want to ${actionVerb} ${dossier.doctor.name}?`)) {
+        return;
+      }
     }
 
     try {
@@ -286,6 +341,9 @@ export function AdminVerificationSection({ onVerificationChanged }: AdminVerific
           ...(actionOverride ? { action: actionOverride } : {}),
           reason: decisionReason.trim() || undefined,
           correction_notes: correctionNotes.trim() || undefined,
+          ...(targetStatus === "resubmission_required"
+            ? { requested_documents: requestedDocTypes }
+            : {}),
         }),
       });
       const data = await res.json();
@@ -419,6 +477,11 @@ export function AdminVerificationSection({ onVerificationChanged }: AdminVerific
                   <td className="px-4 sm:px-6 py-3.5">
                     <p className="font-bold text-slate-900 text-xs sm:text-sm">{doc.name}</p>
                     <p className="text-[11px] text-slate-500">{doc.phone}</p>
+                    {doc.verification_submitted_at && (
+                      <p className="text-[10px] text-slate-400">
+                        Submitted: {formatDate(doc.verification_submitted_at)}
+                      </p>
+                    )}
                   </td>
                   <td className="px-4 sm:px-6 py-3.5 text-xs">
                     <p className="font-mono font-bold text-slate-800">{doc.pmdc_number || "Not set"}</p>
@@ -443,7 +506,7 @@ export function AdminVerificationSection({ onVerificationChanged }: AdminVerific
                         STATUS_STYLE[doc.verification_status] || STATUS_STYLE.pending
                       }`}
                     >
-                      {doc.verification_status.replace("_", " ")}
+                      {doc.verification_status.replace(/_/g, " ")}
                     </span>
                   </td>
                   <td className="px-4 sm:px-6 py-3.5 whitespace-nowrap">
@@ -548,6 +611,24 @@ export function AdminVerificationSection({ onVerificationChanged }: AdminVerific
                 <p><strong>Area:</strong> {dossier.doctor.area || "N/A"}</p>
                 <p><strong>Clinic:</strong> {dossier.doctor.clinic_name || "N/A"}</p>
                 <p><strong>Address:</strong> {dossier.doctor.address || "N/A"}</p>
+                <p>
+                  <strong>Submitted:</strong>{" "}
+                  {dossier.doctor.verification_submitted_at
+                    ? formatDate(dossier.doctor.verification_submitted_at)
+                    : "Not submitted"}
+                </p>
+                <p>
+                  <strong>Last Reviewed:</strong>{" "}
+                  {dossier.doctor.last_reviewed_at
+                    ? formatDate(dossier.doctor.last_reviewed_at)
+                    : "Pending"}
+                </p>
+                {dossier.doctor.verified_at && (
+                  <p>
+                    <strong>Verified On:</strong> {formatDate(dossier.doctor.verified_at)}
+                    {dossier.doctor.verified_by_name ? ` (by ${dossier.doctor.verified_by_name})` : ""}
+                  </p>
+                )}
               </div>
 
               <div className="rounded-2xl bg-slate-50 p-4 space-y-2">
@@ -616,16 +697,54 @@ export function AdminVerificationSection({ onVerificationChanged }: AdminVerific
                   type="text"
                   value={decisionReason}
                   onChange={(e) => setDecisionReason(e.target.value)}
-                  placeholder="Decision reason (required for Reject / Suspend)"
+                  placeholder="Decision reason (required for Reject / Request Docs / Suspend)"
                   className="min-h-[42px] rounded-xl border border-slate-200 px-3 py-2 text-base sm:text-sm"
                 />
                 <input
                   type="text"
                   value={correctionNotes}
                   onChange={(e) => setCorrectionNotes(e.target.value)}
-                  placeholder="Correction instructions for doctor (optional)"
+                  placeholder="Additional instructions for doctor (optional)"
                   className="min-h-[42px] rounded-xl border border-slate-200 px-3 py-2 text-base sm:text-sm"
                 />
+              </div>
+
+              {/* Optional Document Request Checklist */}
+              <div className="rounded-xl bg-slate-50 p-3 space-y-2">
+                <p className="text-[11px] font-bold uppercase tracking-wider text-slate-500">
+                  Request Additional Documents (optional when requesting resubmission)
+                </p>
+                <div className="flex flex-wrap gap-2">
+                  {REQUESTABLE_DOC_OPTIONS.map((opt) => {
+                    const checked = requestedDocTypes.includes(opt.key);
+                    return (
+                      <label
+                        key={opt.key}
+                        className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-semibold cursor-pointer ${
+                          checked
+                            ? "bg-orange-50 border-orange-300 text-orange-900"
+                            : "bg-white border-slate-200 text-slate-700"
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={(e) => {
+                            if (e.target.checked) {
+                              setRequestedDocTypes((prev) =>
+                                prev.includes(opt.key) ? prev : [...prev, opt.key]
+                              );
+                            } else {
+                              setRequestedDocTypes((prev) => prev.filter((k) => k !== opt.key));
+                            }
+                          }}
+                          className="accent-orange-600"
+                        />
+                        <span>{opt.label}</span>
+                      </label>
+                    );
+                  })}
+                </div>
               </div>
 
               <div className="flex flex-wrap gap-2">
@@ -648,10 +767,10 @@ export function AdminVerificationSection({ onVerificationChanged }: AdminVerific
                 <button
                   type="button"
                   disabled={submittingDecision}
-                  onClick={() => void submitDecision("rejected", "correction_requested")}
-                  className="rounded-xl bg-amber-600 hover:bg-amber-700 px-3.5 py-2 text-xs font-bold text-white cursor-pointer disabled:opacity-50"
+                  onClick={() => void submitDecision("resubmission_required", "additional_documents_requested")}
+                  className="rounded-xl bg-orange-600 hover:bg-orange-700 px-3.5 py-2 text-xs font-bold text-white cursor-pointer disabled:opacity-50"
                 >
-                  Request Corrections
+                  Request Additional Documents
                 </button>
                 <button
                   type="button"

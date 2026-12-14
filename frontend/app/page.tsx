@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useMemo } from "react";
 import Link from "next/link";
-import { API_URL, getImageUrl } from "@/lib/api";
+import { API_URL, formatDate, formatTime, getImageUrl } from "@/lib/api";
 import { EmergencySosModal, IconSiren } from "@/components/EmergencySosModal";
 
 type Doctor = {
@@ -18,6 +18,20 @@ type Doctor = {
   bio: string;
   profile_image: string | null;
   is_verified: boolean;
+  verification_status?: string;
+  verified_at?: string | null;
+  accepting_appointments?: boolean;
+  avg_consultation_minutes?: number;
+  is_clinic_open?: boolean;
+  waiting_count?: number;
+  in_consultation_count?: number;
+  estimated_wait_minutes?: number;
+  availability_status?: "available" | "busy" | "not_accepting" | "scheduled";
+  next_available_slot?: {
+    date: string;
+    time: string;
+    day_of_week: number;
+  } | null;
 };
 
 type Specialization = {
@@ -194,61 +208,6 @@ export default function HomePage() {
   const [isSosModalOpen, setIsSosModalOpen] = useState(false);
 
   // ==========================================
-  // Load Areas, Specializations & Login Status
-  // ==========================================
-
-  useEffect(() => {
-    const token = localStorage.getItem("doctorMarkazToken");
-    const storedUser = localStorage.getItem("doctorMarkazUser");
-
-    if (token && storedUser) {
-      try {
-        const user = JSON.parse(storedUser);
-        setIsLoggedIn(true);
-
-        if (user.role === "doctor") {
-          setDashboardPath("/doctor-dashboard");
-        } else if (user.role === "admin") {
-          setDashboardPath("/admin-dashboard");
-        } else {
-          setDashboardPath("/dashboard");
-        }
-      } catch (err) {
-        console.error("Invalid saved user data:", err);
-        setIsLoggedIn(false);
-        setDashboardPath("/dashboard");
-      }
-    } else {
-      setIsLoggedIn(false);
-      setDashboardPath("/dashboard");
-    }
-
-    const fetchFilters = async () => {
-      try {
-        const [areasRes, specsRes] = await Promise.all([
-          fetch(`${API_URL}/api/public/areas`),
-          fetch(`${API_URL}/api/public/specializations`),
-        ]);
-
-        if (areasRes.ok) {
-          const areasData = await areasRes.json();
-          setAreas(areasData.areas || []);
-        }
-
-        if (specsRes.ok) {
-          const specsData = await specsRes.json();
-          setSpecializations(specsData.specializations || []);
-        }
-      } catch (err) {
-        console.error("Filter fetch error:", err);
-      }
-    };
-
-    fetchFilters();
-    fetchDoctors();
-  }, []);
-
-  // ==========================================
   // Fetch Doctors with Filters
   // ==========================================
 
@@ -287,6 +246,73 @@ export default function HomePage() {
       setLoading(false);
     }
   };
+
+  // ==========================================
+  // Load Areas, Specializations & Login Status
+  // ==========================================
+
+  useEffect(() => {
+    let cancelled = false;
+
+    const fetchFilters = async () => {
+      try {
+        const [areasRes, specsRes] = await Promise.all([
+          fetch(`${API_URL}/api/public/areas`),
+          fetch(`${API_URL}/api/public/specializations`),
+        ]);
+
+        if (cancelled) return;
+
+        if (areasRes.ok) {
+          const areasData = await areasRes.json();
+          setAreas(areasData.areas || []);
+        }
+
+        if (specsRes.ok) {
+          const specsData = await specsRes.json();
+          setSpecializations(specsData.specializations || []);
+        }
+      } catch (err) {
+        console.error("Filter fetch error:", err);
+      }
+    };
+
+    void Promise.resolve().then(() => {
+      if (cancelled) return;
+
+      const token = localStorage.getItem("doctorMarkazToken");
+      const storedUser = localStorage.getItem("doctorMarkazUser");
+
+      if (token && storedUser) {
+        try {
+          const user = JSON.parse(storedUser);
+          setIsLoggedIn(true);
+
+          if (user.role === "doctor") {
+            setDashboardPath("/doctor-dashboard");
+          } else if (user.role === "admin") {
+            setDashboardPath("/admin-dashboard");
+          } else {
+            setDashboardPath("/dashboard");
+          }
+        } catch (err) {
+          console.error("Invalid saved user data:", err);
+          setIsLoggedIn(false);
+          setDashboardPath("/dashboard");
+        }
+      } else {
+        setIsLoggedIn(false);
+        setDashboardPath("/dashboard");
+      }
+
+      void fetchFilters();
+      void fetchDoctors();
+    });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   // ==========================================
   // Search
@@ -375,7 +401,7 @@ export default function HomePage() {
                   Doctor <span className="text-[#0F766E]">Markaz</span>
                 </span>
                 <span className="text-[9px] sm:text-[11px] font-semibold text-slate-400 uppercase tracking-widest block mt-0.5 sm:mt-1">
-                  KPK Healthcare Portal
+                  Peshawar Healthcare Portal
                 </span>
               </div>
             </Link>
@@ -561,7 +587,7 @@ export default function HomePage() {
             {/* Trust Pill */}
             <div className="inline-flex items-center gap-2 rounded-full bg-white border border-teal-200/80 px-4 py-1.5 text-xs font-semibold text-[#0F766E] shadow-xs mb-6">
               <IconShieldCheck className="w-4 h-4 text-[#0F766E]" />
-              <span>Verified PMDC Medical Specialists Across Khyber Pakhtunkhwa</span>
+              <span>Verified PMDC Medical Specialists Across Peshawar</span>
             </div>
 
             {/* Hero Main Headline */}
@@ -572,7 +598,7 @@ export default function HomePage() {
 
             {/* Hero Subtitle */}
             <p className="mt-4 sm:mt-5 text-sm sm:text-lg text-slate-600 leading-relaxed max-w-2xl mx-auto px-1">
-              Find verified medical specialists in Peshawar, Nowshera, Charsadda, and across KPK. Check live clinic availability, transparent consultation fees, and reserve your digital queue token.
+              Find verified doctors in Peshawar. Check live clinic availability, transparent consultation fees, and reserve your digital queue token.
             </p>
 
             {/* Hero Trust Proof Strip */}
@@ -621,14 +647,14 @@ export default function HomePage() {
                 <div>
                   <label className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-500 mb-1.5 sm:mb-2">
                     <IconLocation className="w-3.5 h-3.5 text-[#0F766E]" />
-                    <span>Area / Locality</span>
+                    <span>Peshawar Area / Locality</span>
                   </label>
                   <select
                     value={area}
                     onChange={(e) => setArea(e.target.value)}
                     className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 sm:px-4 py-2.5 sm:py-3 text-base sm:text-sm text-[#1E293B] outline-none transition focus:border-[#0F766E] focus:bg-white focus:ring-4 focus:ring-teal-500/10"
                   >
-                    <option value="">All KPK Areas</option>
+                    <option value="">All Peshawar Areas</option>
                     {areas.map((item) => (
                       <option key={item.id} value={item.name}>
                         {item.name}
@@ -815,7 +841,7 @@ export default function HomePage() {
             <div className="flex flex-col items-center justify-center py-20 text-center">
               <div className="h-12 w-12 rounded-full border-4 border-teal-100 border-t-[#0F766E] animate-spin mb-4" />
               <h3 className="text-base font-bold text-slate-800">
-                Searching KPK Doctor Directory...
+                Searching Peshawar Doctor Directory...
               </h3>
               <p className="text-sm text-slate-400 mt-1">
                 Retrieving verified schedules and clinic consultation details.
@@ -846,9 +872,15 @@ export default function HomePage() {
               <div className="h-16 w-16 mx-auto rounded-2xl bg-teal-50 text-[#0F766E] flex items-center justify-center mb-4">
                 <IconStethoscope className="w-8 h-8" />
               </div>
-              <h3 className="text-xl font-bold text-[#1E293B]">No doctors match your criteria</h3>
+              <h3 className="text-xl font-bold text-[#1E293B]">
+                {area
+                  ? `No verified doctors found in ${area}, Peshawar`
+                  : "No doctors match your criteria"}
+              </h3>
               <p className="text-slate-500 text-sm mt-2 max-w-md mx-auto">
-                No active schedules were found for the selected area or specialty. Try clearing your filters to view all available medical specialists.
+                {area
+                  ? `There are currently no PMDC-verified doctors listed in ${area}, Peshawar for your selected filters. Try clearing your filters to view all available Peshawar doctors.`
+                  : "No active schedules were found for the selected Peshawar locality or specialty. Try clearing your filters to view all available verified Peshawar doctors."}
               </p>
               <button
                 onClick={clearFilters}
@@ -914,12 +946,13 @@ export default function HomePage() {
                           </div>
 
                           {/* PMDC Verified Seal */}
-                          {doctor.is_verified && (
-                            <div className="mt-1.5 flex items-center gap-1 text-[11px] font-bold text-emerald-700">
-                              <IconShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-                              <span>PMDC Verified</span>
-                            </div>
-                          )}
+                          {doctor.is_verified &&
+                            (!doctor.verification_status || doctor.verification_status === "approved") && (
+                              <div className="mt-1.5 flex items-center gap-1 text-[11px] font-bold text-emerald-700">
+                                <IconShieldCheck className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
+                                <span>PMDC Verified</span>
+                              </div>
+                            )}
 
                         </div>
                       </div>
@@ -949,8 +982,49 @@ export default function HomePage() {
 
                       </div>
 
+                      {/* Live Availability Status Strip (from backend directory response) */}
+                      <div className="mt-3.5 flex flex-wrap items-center gap-1.5">
+                        {doctor.accepting_appointments === false ? (
+                          <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 text-[11px] font-bold text-amber-800">
+                            <span className="h-1.5 w-1.5 rounded-full bg-amber-500" />
+                            Not Accepting Appointments
+                          </span>
+                        ) : (
+                          <>
+                            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[11px] font-bold text-emerald-800">
+                              <span className="h-1.5 w-1.5 rounded-full bg-emerald-500" />
+                              Accepting Appointments
+                            </span>
+
+                            {doctor.availability_status === "busy" ? (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 text-[11px] font-semibold text-amber-800">
+                                Busy
+                                {typeof doctor.estimated_wait_minutes === "number" &&
+                                doctor.estimated_wait_minutes > 0
+                                  ? ` · ~${doctor.estimated_wait_minutes} min wait`
+                                  : ""}
+                              </span>
+                            ) : doctor.availability_status === "available" ? (
+                              <span className="inline-flex items-center rounded-full bg-teal-50 border border-teal-200 px-2.5 py-0.5 text-[11px] font-semibold text-[#0F766E]">
+                                Available Now
+                              </span>
+                            ) : null}
+                          </>
+                        )}
+                      </div>
+
+                      {doctor.accepting_appointments !== false && doctor.next_available_slot && (
+                        <div className="mt-2.5 rounded-lg bg-teal-50/60 border border-teal-100 px-2.5 py-1.5 text-[11px] font-semibold text-[#0F766E] flex items-center gap-1.5">
+                          <IconClock className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">
+                            Next slot: {formatDate(doctor.next_available_slot.date)} at{" "}
+                            {formatTime(doctor.next_available_slot.time)}
+                          </span>
+                        </div>
+                      )}
+
                       {/* Consultation Fee Box */}
-                      <div className="mt-4 sm:mt-5 rounded-xl bg-slate-50 border border-slate-100 px-3.5 sm:px-4 py-2.5 sm:py-3 flex items-center justify-between">
+                      <div className="mt-3.5 sm:mt-4 rounded-xl bg-slate-50 border border-slate-100 px-3.5 sm:px-4 py-2.5 sm:py-3 flex items-center justify-between">
                         <div>
                           <span className="text-xs font-medium text-slate-500 block">
                             Consultation Fee
@@ -977,13 +1051,23 @@ export default function HomePage() {
                         Doctor Profile
                       </Link>
 
-                      <Link
-                        href={`/doctor/${doctor.id}/book`}
-                        className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] px-2.5 sm:px-3 py-2.5 text-xs sm:text-sm font-bold text-white shadow-sm hover:shadow transition active:scale-[0.98] text-center"
-                      >
-                        <IconCalendar className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
-                        <span>Book Slot</span>
-                      </Link>
+                      {doctor.accepting_appointments === false ? (
+                        <button
+                          type="button"
+                          disabled
+                          className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-slate-200 px-2.5 sm:px-3 py-2.5 text-xs sm:text-sm font-bold text-slate-500 cursor-not-allowed text-center"
+                        >
+                          Bookings Paused
+                        </button>
+                      ) : (
+                        <Link
+                          href={`/doctor/${doctor.id}/book`}
+                          className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] px-2.5 sm:px-3 py-2.5 text-xs sm:text-sm font-bold text-white shadow-sm hover:shadow transition active:scale-[0.98] text-center"
+                        >
+                          <IconCalendar className="w-3.5 h-3.5 sm:w-4 sm:h-4 shrink-0" />
+                          <span>Book Slot</span>
+                        </Link>
+                      )}
                     </div>
 
                   </div>
@@ -1026,7 +1110,7 @@ export default function HomePage() {
                 </div>
                 <h3 className="text-lg font-bold text-[#1E293B]">Find Verified Specialists</h3>
                 <p className="text-sm text-slate-500 mt-2 leading-relaxed">
-                  Search by medical specialty, locality in KPK, or doctor name. Compare qualifications, clinic locations, and transparent consultation fees.
+                  Search by medical specialty, Peshawar locality (e.g. Hayatabad, Saddar, University Town), or doctor name. Compare qualifications, clinic locations, and transparent consultation fees.
                 </p>
               </div>
               <div className="mt-6 pt-4 border-t border-slate-200/60 text-xs font-semibold text-[#0F766E]">
@@ -1091,7 +1175,7 @@ export default function HomePage() {
               </div>
 
               <h2 className="text-3xl sm:text-4xl font-extrabold tracking-tight leading-tight">
-                Empowering Physicians & Clinics in Khyber Pakhtunkhwa
+                Empowering Physicians & Clinics Across Peshawar
               </h2>
 
               <p className="mt-4 text-slate-300 text-sm sm:text-base leading-relaxed">
@@ -1182,7 +1266,7 @@ export default function HomePage() {
                 </div>
 
                 <div className="p-4 rounded-xl bg-teal-950/40 border border-teal-800/40 text-xs text-teal-200">
-                  ⚡ Designed in collaboration with practicing doctors to streamline clinic workflow and patient satisfaction across KPK.
+                  ⚡ Designed in collaboration with practicing doctors to streamline clinic workflow and patient satisfaction across Peshawar.
                 </div>
               </div>
             </div>
@@ -1211,7 +1295,7 @@ export default function HomePage() {
               </div>
 
               <p className="mt-4 text-xs sm:text-sm text-slate-400 leading-relaxed">
-                Khyber Pakhtunkhwa’s premier healthcare appointment network. Connecting patients with verified medical practitioners with transparent fees and real-time clinic queue management.
+                Peshawar’s online healthcare appointment network. Connecting patients with PMDC-verified doctors in Peshawar with transparent fees and real-time clinic queue management.
               </p>
 
               <div className="mt-4 flex items-center gap-2 text-xs text-emerald-400 font-semibold">
@@ -1293,12 +1377,12 @@ export default function HomePage() {
                 <button
                   type="button"
                   onClick={() => setIsSosModalOpen(true)}
-                  aria-label="Emergency SOS: Dial Rescue 1122 (KPK)"
+                  aria-label="Emergency SOS: Dial Rescue 1122 (Peshawar)"
                   aria-haspopup="dialog"
                   className="w-full min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-red-600 hover:bg-red-700 border border-red-500/80 px-3.5 py-2.5 text-xs sm:text-sm font-extrabold text-white shadow-md shadow-red-950/40 transition active:scale-95 cursor-pointer focus:outline-none focus-visible:ring-2 focus-visible:ring-red-400 focus-visible:ring-offset-2 focus-visible:ring-offset-slate-900"
                 >
                   <IconSiren className="w-4 h-4 shrink-0" />
-                  <span>Dial Rescue 1122 (KPK)</span>
+                  <span>Dial Rescue 1122 (Peshawar)</span>
                 </button>
               </div>
             </div>
@@ -1308,7 +1392,7 @@ export default function HomePage() {
           {/* Bottom Copyright & Jurisdiction */}
           <div className="mt-8 sm:mt-12 pt-6 sm:pt-8 border-t border-slate-800/80 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500 text-center sm:text-left">
             <p>
-              © 2026 Doctor Markaz. Khyber Pakhtunkhwa, Pakistan. All rights reserved.
+              © 2026 Doctor Markaz. Peshawar, Pakistan. All rights reserved.
             </p>
             <p>
               Dedicated to clinical excellence, patient privacy, and PMDC compliance.

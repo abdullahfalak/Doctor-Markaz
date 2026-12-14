@@ -19,9 +19,13 @@ type NotificationBellProps = {
   unreadCount: number;
   loading: boolean;
   error: string;
+  hasMore?: boolean;
+  loadingMore?: boolean;
   onRefresh: () => void | Promise<void>;
+  onLoadMore?: () => void | Promise<void>;
   onMarkRead: (id: number) => Promise<{ success: boolean; message?: string }>;
   onMarkAllRead: () => Promise<{ success: boolean; message?: string }>;
+  onNotificationClick?: (item: NotificationItem) => void | Promise<void>;
 };
 
 function IconBell({ className = "w-5 h-5" }: { className?: string }) {
@@ -73,6 +77,24 @@ function getTypeStyle(type: string): { label: string; pillClass: string; dotClas
         label: "New Booking",
         pillClass: "bg-teal-50 text-[#0F766E] border-teal-200",
         dotClass: "bg-[#0F766E]",
+      };
+    case "queue_called":
+      return {
+        label: "Your Turn Now",
+        pillClass: "bg-purple-50 text-purple-800 border-purple-200",
+        dotClass: "bg-purple-600",
+      };
+    case "queue_turn_approaching":
+      return {
+        label: "Turn Approaching",
+        pillClass: "bg-amber-50 text-amber-800 border-amber-200",
+        dotClass: "bg-amber-500",
+      };
+    case "video_call_started":
+      return {
+        label: "Video Started",
+        pillClass: "bg-indigo-50 text-indigo-700 border-indigo-200",
+        dotClass: "bg-indigo-600",
       };
     case "reminder_1h":
       return {
@@ -154,9 +176,13 @@ export function NotificationBell({
   unreadCount,
   loading,
   error,
+  hasMore = false,
+  loadingMore = false,
   onRefresh,
+  onLoadMore,
   onMarkRead,
   onMarkAllRead,
+  onNotificationClick,
 }: NotificationBellProps) {
   const [isOpen, setIsOpen] = useState(false);
   const [filter, setFilter] = useState<"all" | "unread">("all");
@@ -207,6 +233,15 @@ export function NotificationBell({
     } else {
       setActionError(res.message || "Could not mark notification as read.");
     }
+  };
+
+  const handleCardActivate = async (item: NotificationItem) => {
+    if (!onNotificationClick) return;
+    if (!item.is_read) {
+      void onMarkRead(item.id);
+    }
+    setIsOpen(false);
+    await onNotificationClick(item);
   };
 
   const handleAllRead = async () => {
@@ -370,14 +405,34 @@ export function NotificationBell({
                 ) : (
                   filtered.map((item) => {
                     const style = getTypeStyle(item.type);
+                    const isNavigable = Boolean(
+                      onNotificationClick &&
+                        (item.appointment_id ||
+                          item.type.startsWith("doctor_verification") ||
+                          item.type.startsWith("pmdc_") ||
+                          item.type.startsWith("queue_"))
+                    );
                     return (
                       <div
                         key={item.id}
+                        role={isNavigable ? "button" : undefined}
+                        tabIndex={isNavigable ? 0 : undefined}
+                        onClick={isNavigable ? () => void handleCardActivate(item) : undefined}
+                        onKeyDown={
+                          isNavigable
+                            ? (e) => {
+                                if (e.key === "Enter" || e.key === " ") {
+                                  e.preventDefault();
+                                  void handleCardActivate(item);
+                                }
+                              }
+                            : undefined
+                        }
                         className={`rounded-2xl border p-4 transition ${
                           item.is_read
                             ? "border-slate-200/80 bg-white"
                             : "border-teal-200 bg-teal-50/45 shadow-2xs"
-                        }`}
+                        } ${isNavigable ? "cursor-pointer hover:border-[#0F766E] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0F766E]" : ""}`}
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="flex flex-wrap items-center gap-2">
@@ -403,22 +458,47 @@ export function NotificationBell({
                           {item.message}
                         </p>
 
-                        {!item.is_read && (
-                          <div className="mt-3 pt-2.5 border-t border-teal-100/80 flex justify-end">
-                            <button
-                              type="button"
-                              onClick={() => handleSingleRead(item.id)}
-                              disabled={markingId === item.id}
-                              className="inline-flex items-center gap-1 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white px-3 py-1.5 text-[11px] font-bold transition cursor-pointer disabled:opacity-50 min-h-[34px]"
-                            >
-                              <IconCheck className="w-3.5 h-3.5" />
-                              <span>{markingId === item.id ? "Marking..." : "Mark as read"}</span>
-                            </button>
+                        {(!item.is_read || isNavigable) && (
+                          <div className="mt-3 pt-2.5 border-t border-teal-100/80 flex items-center justify-between gap-2">
+                            {isNavigable ? (
+                              <span className="text-[11px] font-bold text-[#0F766E]">
+                                View details →
+                              </span>
+                            ) : (
+                              <span />
+                            )}
+                            {!item.is_read && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  void handleSingleRead(item.id);
+                                }}
+                                disabled={markingId === item.id}
+                                className="inline-flex items-center gap-1 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white px-3 py-1.5 text-[11px] font-bold transition cursor-pointer disabled:opacity-50 min-h-[34px]"
+                              >
+                                <IconCheck className="w-3.5 h-3.5" />
+                                <span>{markingId === item.id ? "Marking..." : "Mark as read"}</span>
+                              </button>
+                            )}
                           </div>
                         )}
                       </div>
                     );
                   })
+                )}
+
+                {hasMore && onLoadMore && (
+                  <div className="pt-2">
+                    <button
+                      type="button"
+                      onClick={() => void onLoadMore()}
+                      disabled={loadingMore}
+                      className="w-full min-h-[40px] rounded-xl border border-slate-200 bg-slate-50 hover:bg-slate-100 text-xs font-bold text-slate-700 transition cursor-pointer disabled:opacity-50"
+                    >
+                      {loadingMore ? "Loading older notifications..." : "Load older notifications"}
+                    </button>
+                  </div>
                 )}
               </div>
             </aside>

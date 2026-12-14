@@ -1,12 +1,15 @@
 "use client";
 
-import { useCallback, useEffect, useState, useMemo } from "react";
+import { useCallback, useEffect, useRef, useState, useMemo } from "react";
 import Link from "next/link";
 import { useRouter } from "next/navigation";
 import {
   API_URL,
+  formatCurrencyPkr,
   formatDate,
+  formatPaymentMethodLabel,
   formatTime,
+  getPaymentStatusBadge,
   getStatusClass,
   getStatusMessage,
   renderStars,
@@ -14,9 +17,10 @@ import {
   getTodayString,
 } from "@/lib/api";
 import { EmergencySosModal, IconSiren } from "@/components/EmergencySosModal";
-import { NotificationBell } from "@/components/NotificationBell";
+import { NotificationBell, type NotificationItem } from "@/components/NotificationBell";
 import { RescheduleModal } from "@/components/RescheduleModal";
 import { PatientProfileSection, PatientProfileUser } from "@/components/PatientProfileSection";
+import PatientPaymentsSection from "@/components/PatientPaymentsSection";
 import { useNotifications } from "@/lib/useNotifications";
 
 type User = {
@@ -25,6 +29,17 @@ type User = {
   email?: string | null;
   phone: string;
   role: string;
+};
+
+type VideoJoinEligibility = {
+  eligible: boolean;
+  code: string;
+  message: string;
+  joinWindow?: {
+    windowStartPkt?: string;
+    windowEndPkt?: string;
+    minutesUntilOpen?: number;
+  } | null;
 };
 
 type Appointment = {
@@ -49,12 +64,132 @@ type Appointment = {
   is_clinic_open?: boolean;
   current_serving_token?: string | number | null;
   patients_ahead?: number;
+  avg_consultation_minutes?: number;
+  estimated_wait_minutes?: number;
   consultation_mode?: string;
   video_provider?: string;
   video_call_status?: string;
+  consultation_lifecycle?: string | null;
   video_started_at?: string | null;
   video_ended_at?: string | null;
+  video_patient_waiting_at?: string | null;
+  video_doctor_ready_at?: string | null;
+  video_join_eligibility?: VideoJoinEligibility;
+  payment_method?: string;
+  payment_status?: string;
+  payment_reference?: string | null;
 };
+
+function getPatientVideoDisplay(
+  appointment: Appointment,
+  videoFeatureEnabled: boolean
+) {
+  const isOnlineVideo = appointment.consultation_mode === "online_video";
+  const videoStatus = appointment.video_call_status || "not_started";
+  const lifecycle = appointment.consultation_lifecycle || "";
+  const eligibility = appointment.video_join_eligibility;
+
+  if (!isOnlineVideo) {
+    return {
+      isOnlineVideo: false,
+      canJoin: false,
+      statusLabel: "In-Person Visit",
+      badgeClass: "bg-slate-100 border-slate-200 text-slate-700",
+      reasonText:
+        "Booked as an In-Person clinic visit. Video consultation is available only for Online Video appointments.",
+    };
+  }
+
+  let statusLabel = "Scheduled";
+  let badgeClass = "bg-indigo-50 border-indigo-200 text-indigo-700";
+
+  if (appointment.status === "cancelled") {
+    statusLabel = "Cancelled";
+    badgeClass = "bg-rose-50 border-rose-200 text-rose-700";
+  } else if (
+    appointment.status === "completed" ||
+    videoStatus === "ended" ||
+    videoStatus === "completed" ||
+    lifecycle === "completed"
+  ) {
+    statusLabel = "Completed";
+    badgeClass = "bg-emerald-50 border-emerald-200 text-emerald-700";
+  } else if (appointment.status === "pending") {
+    statusLabel = "Pending Confirmation";
+    badgeClass = "bg-amber-50 border-amber-200 text-amber-800";
+  } else if (
+    videoStatus === "in_progress" ||
+    videoStatus === "in_consultation" ||
+    lifecycle === "in_consultation"
+  ) {
+    statusLabel = "In Consultation";
+    badgeClass = "bg-emerald-100 border-emerald-300 text-emerald-800 animate-pulse";
+  } else if (
+    Boolean(appointment.video_doctor_ready_at) ||
+    videoStatus === "connecting" ||
+    lifecycle === "connecting"
+  ) {
+    statusLabel = "Doctor Ready";
+    badgeClass = "bg-emerald-50 border-emerald-200 text-emerald-700";
+  } else if (
+    Boolean(appointment.video_patient_waiting_at) ||
+    videoStatus === "waiting" ||
+    lifecycle === "waiting"
+  ) {
+    statusLabel = "Waiting for Doctor";
+    badgeClass = "bg-amber-50 border-amber-200 text-amber-800";
+  } else if (
+    videoStatus === "connection_failed" ||
+    lifecycle === "connection_failed"
+  ) {
+    statusLabel = "Connection Failed";
+    badgeClass = "bg-rose-50 border-rose-200 text-rose-800";
+  }
+
+  const canJoin =
+    videoFeatureEnabled &&
+    appointment.status === "confirmed" &&
+    videoStatus !== "ended" &&
+    videoStatus !== "completed" &&
+    (eligibility ? eligibility.eligible : true);
+
+  let reasonText = "";
+  if (!videoFeatureEnabled) {
+    reasonText =
+      "Online video consultations are currently disabled in the backend configuration.";
+  } else if (appointment.status === "pending") {
+    reasonText =
+      "Your video consultation room will unlock once the doctor confirms this appointment.";
+  } else if (appointment.status === "cancelled") {
+    reasonText =
+      "This appointment was cancelled, so the video consultation room is closed.";
+  } else if (
+    appointment.status === "completed" ||
+    videoStatus === "ended" ||
+    videoStatus === "completed"
+  ) {
+    reasonText = "This video consultation has been completed.";
+  } else if (eligibility && !eligibility.eligible) {
+    reasonText = eligibility.message;
+  } else if (statusLabel === "In Consultation" || statusLabel === "Doctor Ready") {
+    reasonText = `${appointment.doctor_name} is ready in the encrypted room. Click Join Video Consultation to connect.`;
+  } else if (statusLabel === "Waiting for Doctor") {
+    reasonText =
+      "You are checked into the online waiting room. Your doctor has been notified.";
+  } else {
+    reasonText = `Confirmed for ${formatDate(appointment.appointment_date)} at ${formatTime(
+      appointment.appointment_time
+    )} PKT. Click Join Video Consultation to enter the waiting room.`;
+  }
+
+  return {
+    isOnlineVideo: true,
+    canJoin,
+    statusLabel,
+    badgeClass,
+    reasonText,
+  };
+}
 
 type Review = {
   id: number;
@@ -166,13 +301,16 @@ export default function DashboardPage() {
   const [user, setUser] = useState<User | null>(null);
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [loading, setLoading] = useState(true);
+  const [queueRefreshError, setQueueRefreshError] = useState("");
+  const latestAppointmentsReqRef = useRef(0);
   const [cancellingId, setCancellingId] = useState<number | null>(null);
   const [checkingInId, setCheckingInId] = useState<number | null>(null);
   const [reviews, setReviews] = useState<Record<number, Review | null>>({});
   const [videoFeatureEnabled, setVideoFeatureEnabled] = useState(false);
 
-  // Tab filter: "upcoming" | "pending" | "completed" | "cancelled" | "all" | "profile"
-  const [activeTab, setActiveTab] = useState<"upcoming" | "pending" | "completed" | "cancelled" | "all" | "profile">("upcoming");
+  // Tab filter: "upcoming" | "pending" | "completed" | "cancelled" | "all" | "payments" | "profile"
+  const [activeTab, setActiveTab] = useState<"upcoming" | "pending" | "completed" | "cancelled" | "all" | "payments" | "profile">("upcoming");
+  const [paymentsRefreshKey, setPaymentsRefreshKey] = useState(0);
 
   const handleProfileUpdated = useCallback((updatedUser: PatientProfileUser, newToken?: string) => {
     setUser(updatedUser);
@@ -182,11 +320,14 @@ export default function DashboardPage() {
     }
   }, []);
 
-  const handleProfileUnauthorized = useCallback(() => {
-    localStorage.removeItem("doctorMarkazToken");
-    localStorage.removeItem("doctorMarkazUser");
-    router.push("/login");
-  }, [router]);
+  const handleProfileUnauthorized = useCallback(
+    (reason?: string) => {
+      localStorage.removeItem("doctorMarkazToken");
+      localStorage.removeItem("doctorMarkazUser");
+      router.push(reason ? `/login?reason=${encodeURIComponent(reason)}` : "/login");
+    },
+    [router]
+  );
 
   // Shared Emergency SOS confirmation modal state
   const [isSosModalOpen, setIsSosModalOpen] = useState(false);
@@ -195,15 +336,120 @@ export default function DashboardPage() {
   const [rescheduleTarget, setRescheduleTarget] = useState<Appointment | null>(null);
 
   // Role-scoped Patient Notifications
+  const [highlightedAppointmentId, setHighlightedAppointmentId] = useState<number | null>(null);
   const {
     notifications,
     unreadCount,
+    hasMore: notificationsHasMore,
     loading: notificationsLoading,
+    loadingMore: notificationsLoadingMore,
     error: notificationsError,
     fetchNotifications,
+    loadMoreNotifications,
     markAsRead,
     markAllAsRead,
   } = useNotifications(Boolean(user));
+
+  const handleNotificationClick = useCallback((item: NotificationItem) => {
+    if (!item.appointment_id) return;
+    const targetId = item.appointment_id;
+    setActiveTab("all");
+    setHighlightedAppointmentId(targetId);
+    setTimeout(() => {
+      document
+        .getElementById(`appointment-${targetId}`)
+        ?.scrollIntoView({ behavior: "smooth", block: "center" });
+    }, 120);
+    setTimeout(() => {
+      setHighlightedAppointmentId((prev) => (prev === targetId ? null : prev));
+    }, 3200);
+  }, []);
+
+  const fetchReviewsForCompleted = useCallback(
+    async (token: string, appts: Appointment[], signal?: AbortSignal) => {
+      const completed = appts.filter((a) => a.status === "completed");
+      if (completed.length === 0) return;
+
+      const results: Record<number, Review | null> = {};
+      await Promise.all(
+        completed.map(async (appt) => {
+          try {
+            const res = await fetch(
+              `${API_URL}/api/appointments/${appt.id}/review`,
+              {
+                headers: { Authorization: `Bearer ${token}` },
+                signal,
+              }
+            );
+            if (res.ok) {
+              const data = await res.json();
+              if (data.success && data.reviewed && data.review) {
+                results[appt.id] = data.review;
+              } else {
+                results[appt.id] = null;
+              }
+            } else {
+              results[appt.id] = null;
+            }
+          } catch {
+            results[appt.id] = null;
+          }
+        })
+      );
+
+      if (!signal?.aborted) {
+        setReviews(results);
+      }
+    },
+    []
+  );
+
+  const fetchAppointments = useCallback(
+    async (token: string, options: { silent?: boolean; signal?: AbortSignal } = {}) => {
+      const requestId = ++latestAppointmentsReqRef.current;
+      try {
+        const response = await fetch(`${API_URL}/api/appointments/my`, {
+          headers: { Authorization: `Bearer ${token}` },
+          signal: options.signal,
+        });
+
+        if (response.status === 401) {
+          localStorage.removeItem("doctorMarkazToken");
+          localStorage.removeItem("doctorMarkazUser");
+          router.push("/login");
+          return;
+        }
+
+        const data = await response.json();
+        if (options.signal?.aborted || requestId !== latestAppointmentsReqRef.current) {
+          return;
+        }
+
+        if (response.ok && data.success) {
+          const appts = data.appointments || [];
+          setAppointments(appts);
+          setVideoFeatureEnabled(Boolean(data.video_feature_enabled));
+          setQueueRefreshError("");
+          if (!options.silent) {
+            void fetchReviewsForCompleted(token, appts, options.signal);
+          }
+        } else {
+          setQueueRefreshError(data.message || "Unable to refresh appointment status.");
+        }
+      } catch (err) {
+        if ((err as { name?: string })?.name === "AbortError") return;
+        console.error("Failed to load appointments:", err);
+        if (requestId === latestAppointmentsReqRef.current) {
+          setQueueRefreshError("Unable to refresh live queue updates right now.");
+        }
+      } finally {
+        if (!options.silent && !options.signal?.aborted) {
+          setLoading(false);
+        }
+      }
+    },
+    [fetchReviewsForCompleted, router]
+  );
 
   useEffect(() => {
     const storedUser = localStorage.getItem("doctorMarkazUser");
@@ -214,6 +460,7 @@ export default function DashboardPage() {
       return;
     }
 
+    let cancelled = false;
     try {
       const parsedUser = JSON.parse(storedUser);
 
@@ -228,77 +475,20 @@ export default function DashboardPage() {
         return;
       }
 
-      setUser(parsedUser);
-      fetchAppointments(token);
+      void Promise.resolve().then(() => {
+        if (cancelled) return;
+        setUser(parsedUser);
+        void fetchAppointments(token);
+      });
     } catch (err) {
       console.error(err);
       router.push("/login");
     }
-  }, [router]);
 
-  const fetchReviewsForCompleted = async (
-    token: string,
-    appts: Appointment[]
-  ) => {
-    const completed = appts.filter((a) => a.status === "completed");
-    if (completed.length === 0) return;
-
-    const results: Record<number, Review | null> = {};
-    await Promise.all(
-      completed.map(async (appt) => {
-        try {
-          const res = await fetch(
-            `${API_URL}/api/appointments/${appt.id}/review`,
-            {
-              headers: { Authorization: `Bearer ${token}` },
-            }
-          );
-          if (res.ok) {
-            const data = await res.json();
-            if (data.success && data.reviewed && data.review) {
-              results[appt.id] = data.review;
-            } else {
-              results[appt.id] = null;
-            }
-          } else {
-            results[appt.id] = null;
-          }
-        } catch {
-          results[appt.id] = null;
-        }
-      })
-    );
-
-    setReviews(results);
-  };
-
-  const fetchAppointments = async (token: string) => {
-    try {
-      const response = await fetch(`${API_URL}/api/appointments/my`, {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-
-      if (response.status === 401) {
-        localStorage.removeItem("doctorMarkazToken");
-        localStorage.removeItem("doctorMarkazUser");
-        router.push("/login");
-        return;
-      }
-
-      const data = await response.json();
-
-      if (data.success) {
-        const appts = data.appointments || [];
-        setAppointments(appts);
-        setVideoFeatureEnabled(Boolean(data.video_feature_enabled));
-        fetchReviewsForCompleted(token, appts);
-      }
-    } catch (error) {
-      console.error("Failed to load appointments:", error);
-    } finally {
-      setLoading(false);
-    }
-  };
+    return () => {
+      cancelled = true;
+    };
+  }, [router, fetchAppointments]);
 
   const handleCheckIn = async (appointmentId: number) => {
     const token = localStorage.getItem("doctorMarkazToken");
@@ -329,27 +519,31 @@ export default function DashboardPage() {
 
   // Smart polling for live queue updates every 12s when tab is active
   useEffect(() => {
+    if (!user) return;
     const token = localStorage.getItem("doctorMarkazToken");
     if (!token) return;
 
+    const controller = new AbortController();
+
     const interval = setInterval(() => {
       if (document.visibilityState === "visible") {
-        fetchAppointments(token);
+        void fetchAppointments(token, { silent: true, signal: controller.signal });
       }
     }, 12000);
 
     const handleVisibility = () => {
       if (document.visibilityState === "visible") {
-        fetchAppointments(token);
+        void fetchAppointments(token, { silent: true, signal: controller.signal });
       }
     };
     document.addEventListener("visibilitychange", handleVisibility);
 
     return () => {
+      controller.abort();
       clearInterval(interval);
       document.removeEventListener("visibilitychange", handleVisibility);
     };
-  }, []);
+  }, [user, fetchAppointments]);
 
   const handleReviewSubmit = async (
     appointmentId: number,
@@ -555,9 +749,13 @@ export default function DashboardPage() {
               unreadCount={unreadCount}
               loading={notificationsLoading}
               error={notificationsError}
+              hasMore={notificationsHasMore}
+              loadingMore={notificationsLoadingMore}
               onRefresh={fetchNotifications}
+              onLoadMore={loadMoreNotifications}
               onMarkRead={markAsRead}
               onMarkAllRead={markAllAsRead}
+              onNotificationClick={handleNotificationClick}
             />
 
             <Link
@@ -627,6 +825,20 @@ export default function DashboardPage() {
             </div>
           </div>
         </div>
+
+        {/* Non-fatal live refresh alert */}
+        {queueRefreshError && (
+          <div className="rounded-2xl bg-amber-50 border border-amber-200 px-4 py-3 text-xs font-medium text-amber-800 flex items-center justify-between gap-3">
+            <span>{queueRefreshError}</span>
+            <button
+              type="button"
+              onClick={() => setQueueRefreshError("")}
+              className="text-amber-700 hover:text-amber-900 font-bold shrink-0"
+            >
+              Dismiss
+            </button>
+          </div>
+        )}
 
         {/* ======================================
             KPI Appointment Summary Cards (4 Cards)
@@ -765,6 +977,19 @@ export default function DashboardPage() {
                   </div>
                 )}
 
+                {nextUpcomingAppointment.consultation_mode === "online_video" &&
+                  getPatientVideoDisplay(nextUpcomingAppointment, videoFeatureEnabled)
+                    .canJoin && (
+                    <Link
+                      href={`/consultation/${nextUpcomingAppointment.id}`}
+                      data-testid="spotlight-join-video-btn"
+                      className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-indigo-600 hover:bg-indigo-700 px-5 py-2.5 sm:py-3 text-xs sm:text-sm font-bold text-white shadow-sm transition active:scale-95 min-h-[44px]"
+                    >
+                      <span>📹</span>
+                      <span>Join Video Consultation</span>
+                    </Link>
+                  )}
+
                 <Link
                   href={`/doctor/${nextUpcomingAppointment.doctor_id}`}
                   className="inline-flex items-center justify-center rounded-xl border border-slate-300 bg-white px-4 py-2.5 sm:py-3 text-xs sm:text-sm font-bold text-slate-700 hover:border-[#0F766E] hover:text-[#0F766E] transition shadow-2xs min-h-[44px]"
@@ -871,6 +1096,21 @@ export default function DashboardPage() {
 
             <button
               type="button"
+              onClick={() => {
+                setActiveTab("payments");
+                setPaymentsRefreshKey((k) => k + 1);
+              }}
+              className={`pb-3.5 px-3 sm:px-4 text-xs sm:text-sm font-bold border-b-2 whitespace-nowrap transition flex items-center gap-2 cursor-pointer ${
+                activeTab === "payments"
+                  ? "border-[#0F766E] text-[#0F766E]"
+                  : "border-transparent text-slate-500 hover:text-slate-800"
+              }`}
+            >
+              <span>Payments</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => setActiveTab("profile")}
               className={`pb-3.5 px-3 sm:px-4 text-xs sm:text-sm font-bold border-b-2 whitespace-nowrap transition flex items-center gap-2 cursor-pointer ${
                 activeTab === "profile"
@@ -884,6 +1124,14 @@ export default function DashboardPage() {
           </nav>
         </div>
 
+        {/* Payments & Receipts Section */}
+        {activeTab === "payments" && (
+          <PatientPaymentsSection
+            onUnauthorized={handleProfileUnauthorized}
+            refreshTrigger={paymentsRefreshKey}
+          />
+        )}
+
         {/* My Profile Section */}
         {activeTab === "profile" && (
           <PatientProfileSection
@@ -894,7 +1142,7 @@ export default function DashboardPage() {
         )}
 
         {/* Loading State */}
-        {activeTab !== "profile" && loading && (
+        {activeTab !== "profile" && activeTab !== "payments" && loading && (
           <div className="rounded-3xl border border-slate-200/80 bg-white p-12 text-center shadow-sm">
             <div className="mx-auto mb-4 h-10 w-10 animate-spin rounded-full border-4 border-teal-100 border-t-[#0F766E]" />
             <p className="text-sm font-semibold text-slate-600">Retrieving your appointment records...</p>
@@ -902,7 +1150,7 @@ export default function DashboardPage() {
         )}
 
         {/* Empty States */}
-        {activeTab !== "profile" && !loading && displayAppointments.length === 0 && (
+        {activeTab !== "profile" && activeTab !== "payments" && !loading && displayAppointments.length === 0 && (
           <div className="rounded-3xl border border-slate-200/80 bg-white p-12 text-center shadow-sm max-w-xl mx-auto">
             <div className="h-16 w-16 mx-auto rounded-2xl bg-teal-50 text-[#0F766E] flex items-center justify-center mb-4">
               <IconCalendar className="w-8 h-8" />
@@ -922,7 +1170,7 @@ export default function DashboardPage() {
 
             <p className="mx-auto mt-2 text-xs sm:text-sm text-slate-500 leading-relaxed">
               {activeTab === "upcoming"
-                ? "You do not have any upcoming doctor appointments. Search certified specialists across KPK and reserve your clinic token online."
+                ? "You do not have any upcoming doctor appointments. Search PMDC-verified specialists across Peshawar and reserve your clinic token online."
                 : "All your booked consultations and medical reviews will appear here."}
             </p>
 
@@ -951,6 +1199,7 @@ export default function DashboardPage() {
                 onCheckIn={handleCheckIn}
                 onReschedule={(appt) => setRescheduleTarget(appt)}
                 videoFeatureEnabled={videoFeatureEnabled}
+                highlighted={highlightedAppointmentId === appointment.id}
               />
             ))}
           </div>
@@ -980,7 +1229,7 @@ export default function DashboardPage() {
                   Need Urgent Medical Help? Call Rescue 1122
                 </h2>
                 <p className="mt-1 text-xs sm:text-sm text-slate-600 leading-relaxed max-w-2xl">
-                  Doctor Markaz facilitates scheduled outpatient appointments only. For acute medical emergencies in KPK, contact Rescue 1122 immediately.
+                  Doctor Markaz facilitates scheduled outpatient appointments only. For acute medical emergencies in Peshawar, contact Rescue 1122 immediately.
                 </p>
               </div>
             </div>
@@ -1042,6 +1291,7 @@ function AppointmentCard({
   onCheckIn,
   onReschedule,
   videoFeatureEnabled,
+  highlighted = false,
 }: {
   appointment: Appointment;
   cancellingId: number | null;
@@ -1056,28 +1306,31 @@ function AppointmentCard({
   onCheckIn: (id: number) => void;
   onReschedule: (appt: Appointment) => void;
   videoFeatureEnabled: boolean;
+  highlighted?: boolean;
 }) {
   const canCancel =
-    appointment.status === "pending" || appointment.status === "confirmed";
-  const canReschedule =
-    canCancel &&
+    (appointment.status === "pending" || appointment.status === "confirmed") &&
     appointment.queue_status !== "in_consultation" &&
     appointment.queue_status !== "completed";
+  const canReschedule = canCancel;
   const isToday = Boolean(
     appointment.is_today ||
       appointment.appointment_date.split("T")[0] === getTodayString()
   );
   const isOnlineVideo = appointment.consultation_mode === "online_video";
-  const videoStatus = appointment.video_call_status || "not_started";
-  const canJoinVideo =
-    isOnlineVideo &&
-    videoFeatureEnabled &&
-    appointment.status === "confirmed" &&
-    videoStatus !== "ended";
+  const videoDisplay = getPatientVideoDisplay(appointment, videoFeatureEnabled);
+  const canJoinVideo = videoDisplay.canJoin;
   const queueBadge = getQueueStatusBadge(appointment.queue_status);
 
   return (
-    <div className="rounded-2xl sm:rounded-3xl border border-slate-200/80 bg-white p-5 sm:p-7 shadow-2xs hover:shadow-sm transition">
+    <div
+      id={`appointment-${appointment.id}`}
+      className={`rounded-2xl sm:rounded-3xl border bg-white p-5 sm:p-7 shadow-2xs hover:shadow-sm transition ${
+        highlighted
+          ? "border-[#0F766E] ring-2 ring-[#0F766E]/35 bg-teal-50/20"
+          : "border-slate-200/80"
+      }`}
+    >
       
       {/* Top Header Row */}
       <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-4">
@@ -1156,8 +1409,18 @@ function AppointmentCard({
             Consultation Fee
           </span>
           <p className="mt-1 font-bold text-slate-800 text-sm">
-            Rs. {Number(appointment.consultation_fee).toLocaleString()}
+            {formatCurrencyPkr(appointment.consultation_fee)}
           </p>
+          {appointment.payment_status && (
+            <span
+              className={`mt-1 inline-flex items-center rounded-full border px-2 py-0.5 text-[10px] font-bold ${
+                getPaymentStatusBadge(appointment.payment_status).badgeClass
+              }`}
+            >
+              {formatPaymentMethodLabel(appointment.payment_method)} •{" "}
+              {getPaymentStatusBadge(appointment.payment_status).label}
+            </span>
+          )}
         </div>
 
         <div>
@@ -1170,61 +1433,56 @@ function AppointmentCard({
         </div>
       </div>
 
-      {/* ── Online Video Consultation Status Card ── */}
-      {isOnlineVideo && appointment.status !== "cancelled" && (
-        <div className="mt-5 rounded-2xl border border-indigo-200/80 bg-gradient-to-r from-indigo-50/70 via-slate-50 to-teal-50/40 p-4 sm:p-5">
+      {/* ── Online Video Consultation Status Card (or clear In-Person / Ineligible explanation) ── */}
+      {isOnlineVideo ? (
+        <div
+          data-testid={`patient-video-card-${appointment.id}`}
+          className="mt-5 rounded-2xl border border-indigo-200/80 bg-gradient-to-r from-indigo-50/70 via-slate-50 to-teal-50/40 p-4 sm:p-5"
+        >
           <div className="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-3">
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-2">
                 <span className="text-sm font-bold text-slate-900">
-                  📹 Embedded Video Consultation
+                  📹 Secure Video Consultation
                 </span>
                 <span
-                  className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
-                    appointment.status === "completed" || videoStatus === "ended"
-                      ? "bg-emerald-50 border-emerald-200 text-emerald-700"
-                      : videoStatus === "in_progress"
-                      ? "bg-indigo-100 border-indigo-300 text-indigo-800 animate-pulse"
-                      : appointment.status === "confirmed"
-                      ? "bg-amber-50 border-amber-200 text-amber-800"
-                      : "bg-slate-100 border-slate-200 text-slate-600"
-                  }`}
+                  data-testid={`patient-video-status-${appointment.id}`}
+                  className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${videoDisplay.badgeClass}`}
                 >
-                  {appointment.status === "completed" || videoStatus === "ended"
-                    ? "Completed"
-                    : videoStatus === "in_progress"
-                    ? "Doctor In Call"
-                    : appointment.status === "confirmed"
-                    ? "Waiting for Doctor"
-                    : "Pending Confirmation"}
+                  {videoDisplay.statusLabel}
                 </span>
               </div>
 
-              <p className="text-xs text-slate-600 mt-1.5 leading-relaxed">
-                {appointment.status === "pending"
-                  ? "Your Online Video room will unlock once the doctor confirms this appointment."
-                  : appointment.status === "completed" || videoStatus === "ended"
-                  ? "This video consultation has been completed."
-                  : !videoFeatureEnabled
-                  ? "Online video consultations are currently disabled by deployment configuration."
-                  : videoStatus === "in_progress"
-                  ? `${appointment.doctor_name} has joined the consultation room. Click Join Video Call to enter.`
-                  : `Confirmed for ${formatDate(appointment.appointment_date)} at ${formatTime(
-                      appointment.appointment_time
-                    )} PKT. You can open the room during your scheduled slot window while waiting for the doctor.`}
+              <p
+                data-testid={!canJoinVideo ? `video-ineligible-reason-${appointment.id}` : undefined}
+                className="text-xs text-slate-600 mt-1.5 leading-relaxed"
+              >
+                {videoDisplay.reasonText}
               </p>
             </div>
 
-            {canJoinVideo && (
+            {canJoinVideo ? (
               <Link
                 href={`/consultation/${appointment.id}`}
+                data-testid={`patient-join-video-${appointment.id}`}
                 className="inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 px-4 py-2.5 text-xs sm:text-sm font-bold text-white shadow-xs transition active:scale-95 shrink-0 min-h-[44px]"
               >
                 <span>📹</span>
-                <span>{videoStatus === "in_progress" ? "Join Video Call" : "Open Video Room"}</span>
+                <span>Join Video Consultation</span>
               </Link>
+            ) : (
+              <span className="rounded-xl border border-slate-200 bg-white px-3 py-2 text-[11px] font-bold text-slate-600 shrink-0 self-start sm:self-center">
+                Video Unavailable
+              </span>
             )}
           </div>
+        </div>
+      ) : (
+        <div
+          data-testid={`video-ineligible-reason-${appointment.id}`}
+          className="mt-4 rounded-xl border border-slate-200/80 bg-slate-50/80 px-3.5 py-2.5 text-xs text-slate-600"
+        >
+          {videoDisplay.reasonText}
         </div>
       )}
 
@@ -1284,17 +1542,22 @@ function AppointmentCard({
             {/* Est. Wait */}
             <div className="rounded-xl bg-white p-3 border border-slate-200/70 shadow-2xs">
               <span className="text-[10px] text-slate-400 font-bold uppercase tracking-wider block">
-                Estimated Status
+                Estimated Wait
               </span>
               <p className="mt-1 text-xs font-bold text-slate-800">
-                {appointment.is_clinic_open &&
-                appointment.queue_status === "waiting" &&
-                (appointment.patients_ahead ?? 0) > 0
-                  ? `~${(appointment.patients_ahead ?? 0) * 15} mins`
-                  : appointment.queue_status === "in_consultation"
+                {appointment.queue_status === "in_consultation"
                   ? "In Consultation Room"
-                  : appointment.queue_status === "waiting" && (appointment.patients_ahead ?? 0) === 0
-                  ? "You’re Next!"
+                  : appointment.queue_status === "waiting"
+                  ? (appointment.estimated_wait_minutes ?? 0) > 0
+                    ? `~${appointment.estimated_wait_minutes} mins`
+                    : (appointment.patients_ahead ?? 0) === 0
+                    ? "You’re Next!"
+                    : "~0 mins"
+                  : appointment.is_clinic_open &&
+                    appointment.queue_status === "booked" &&
+                    isToday &&
+                    (appointment.estimated_wait_minutes ?? 0) > 0
+                  ? `~${appointment.estimated_wait_minutes} mins`
                   : "Waiting on Clinic Session"}
               </p>
             </div>
@@ -1534,7 +1797,7 @@ function ReviewSection({
             Rate your consultation with {appointment.doctor_name}
           </h4>
           <p className="text-xs text-slate-500 mt-0.5">
-            Your review helps other patients in KPK choose the right specialist.
+            Your review helps other patients in Peshawar choose the right specialist.
           </p>
         </div>
         <button

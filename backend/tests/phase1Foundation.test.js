@@ -266,10 +266,49 @@ function createInMemoryState() {
 function createMockPool(state) {
   async function runQuery(sql, params = []) {
     const q = sql.replace(/\s+/g, " ").trim();
+
+    // Active session state check (middleware session validation does not affect business queryLog assertions)
+    if (q.includes("FROM public.users u LEFT JOIN public.doctors d ON d.user_id = u.id")) {
+      const [userId] = params;
+      const u = state.users.find((x) => x.id === userId);
+      if (!u) return { rows: [] };
+      const d = state.doctors.find((x) => x.user_id === userId);
+      return {
+        rows: [
+          {
+            id: u.id,
+            role: u.role,
+            password_hash: u.password || null,
+            token_version: null,
+            doctor_verification_status: d?.verification_status || (d?.is_verified ? "approved" : null),
+          },
+        ],
+      };
+    }
+
     state.queryLog.push(q);
 
     if (/^(BEGIN|COMMIT|ROLLBACK|SELECT pg_advisory_xact_lock)/i.test(q)) {
       return { rows: [] };
+    }
+
+    if (
+      q.includes("SELECT id, is_verified, COALESCE(verification_status, 'approved') AS verification_status") &&
+      q.includes("FROM doctors WHERE user_id = $1")
+    ) {
+      const [userId] = params;
+      const d = state.doctors.find((x) => x.user_id === userId);
+      return {
+        rows: d
+          ? [
+              {
+                id: d.id,
+                is_verified: Boolean(d.is_verified),
+                verification_status: d.verification_status || (d.is_verified ? "approved" : "pending"),
+              },
+            ]
+          : [],
+      };
     }
 
     // AUTH LOGIN lookup
@@ -348,10 +387,14 @@ function createMockPool(state) {
     }
 
     // PUT /api/patient/profile lock + dup + update
-    if (q.includes("SELECT id FROM public.users WHERE id = $1 AND role = 'patient' FOR UPDATE")) {
+    if (
+      q.includes("FROM public.users") &&
+      q.includes("WHERE id = $1 AND role = 'patient'") &&
+      q.includes("FOR UPDATE")
+    ) {
       const [userId] = params;
       const u = state.users.find((x) => x.id === userId && x.role === "patient");
-      return { rows: u ? [{ id: u.id }] : [] };
+      return { rows: u ? [{ id: u.id, password: u.password }] : [] };
     }
 
     if (q.includes("SELECT id FROM public.users WHERE phone = ANY($1::text[]) AND id <> $2")) {
@@ -429,8 +472,17 @@ function createMockPool(state) {
     }
 
     // AREAS routes
-    if (q.includes("SELECT * FROM areas ORDER BY name ASC") || q.includes("FROM areas ORDER BY name ASC")) {
-      return { rows: [...state.areas].sort((a, b) => a.name.localeCompare(b.name)) };
+    if (
+      q.includes("SELECT * FROM areas ORDER BY name ASC") ||
+      q.includes("FROM areas ORDER BY name ASC") ||
+      q.includes("FROM areas WHERE LOWER(TRIM(name)) <> ALL($1::text[]) ORDER BY name ASC")
+    ) {
+      const blocked = Array.isArray(params?.[0]) ? params[0] : [];
+      return {
+        rows: [...state.areas]
+          .filter((a) => !blocked.includes(a.name.trim().toLowerCase()))
+          .sort((a, b) => a.name.localeCompare(b.name)),
+      };
     }
 
     if (q.includes("SELECT id FROM areas WHERE LOWER(name) = LOWER($1) AND id <> $2")) {
@@ -517,11 +569,32 @@ function createMockPool(state) {
             address: d.address,
             profile_image: d.profile_image,
             supports_video: d.supports_video,
+            accepting_appointments: true,
+            avg_consultation_minutes: 15,
+            is_clinic_open: false,
+            current_serving_token: null,
+            waiting_count: 0,
+            in_consultation_count: 0,
             average_rating: "0.0",
             total_reviews: 0,
           };
         });
       return { rows };
+    }
+
+    if (q.includes("FROM doctor_availability WHERE doctor_id = ANY($1::integer[])")) {
+      const [docIds] = params;
+      return {
+        rows: state.doctor_availability.filter((x) => docIds.includes(x.doctor_id) && x.is_available),
+      };
+    }
+
+    if (q.includes("FROM generate_series(0, $1::integer - 1)")) {
+      return { rows: [{ today_pkt: "2026-12-11", now_time_pkt: "10:00:00", today_dow: 5, window_days: [] }] };
+    }
+
+    if (q.includes("FROM appointments WHERE doctor_id = ANY($1::integer[])")) {
+      return { rows: [] };
     }
 
     // APPOINTMENT BOOKING MOCK PATHS
@@ -554,8 +627,13 @@ function createMockPool(state) {
       };
     }
 
-    if (q.includes("SELECT $1::date >= CURRENT_DATE AS is_future_or_today")) {
-      return { rows: [{ is_future_or_today: true }] };
+    if (
+      q.includes("SELECT $1::date >= CURRENT_DATE AS is_future_or_today") ||
+      q.includes("IS_FUTURE_OR_TODAY") ||
+      q.includes("AS is_future_or_today") ||
+      q.includes("AS is_future_slot")
+    ) {
+      return { rows: [{ is_future_or_today: true, is_future_slot: true }] };
     }
 
     if (q.includes("SELECT EXTRACT(DOW FROM $1::date)::int AS day_of_week")) {

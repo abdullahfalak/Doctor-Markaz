@@ -1,7 +1,15 @@
 "use client";
 
-import { FormEvent, useEffect, useMemo, useState } from "react";
-import { API_URL, formatDate, formatTime } from "@/lib/api";
+import { FormEvent, useEffect, useMemo, useRef, useState } from "react";
+import {
+  API_URL,
+  formatDate,
+  formatTime,
+  getCalendarDayOfWeek,
+  getCurrentPktHHMM,
+  getTodayString,
+  isValidFutureOrTodayPktDate,
+} from "@/lib/api";
 
 export type RescheduleTargetAppointment = {
   id: number;
@@ -27,102 +35,95 @@ type RescheduleModalProps = {
   onRescheduled: () => void | Promise<void>;
 };
 
-function getTodayPktString(): string {
-  try {
-    return new Intl.DateTimeFormat("en-CA", {
-      timeZone: "Asia/Karachi",
-      year: "numeric",
-      month: "2-digit",
-      day: "2-digit",
-    }).format(new Date());
-  } catch {
-    const now = new Date();
-    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
-  }
+export function RescheduleModal(props: RescheduleModalProps) {
+  if (!props.isOpen || !props.appointment) return null;
+
+  return (
+    <RescheduleModalBody
+      key={props.appointment.id}
+      appointment={props.appointment}
+      role={props.role}
+      onClose={props.onClose}
+      onRescheduled={props.onRescheduled}
+    />
+  );
 }
 
-function getCurrentPktMinutes(): number {
-  try {
-    const parts = new Intl.DateTimeFormat("en-GB", {
-      timeZone: "Asia/Karachi",
-      hour: "2-digit",
-      minute: "2-digit",
-      hour12: false,
-    }).format(new Date());
-    const [h, m] = parts.split(":").map(Number);
-    return h * 60 + m;
-  } catch {
-    const now = new Date();
-    return now.getHours() * 60 + now.getMinutes();
-  }
-}
-
-export function RescheduleModal({
-  isOpen,
-  onClose,
+function RescheduleModalBody({
   appointment,
   role,
+  onClose,
   onRescheduled,
-}: RescheduleModalProps) {
+}: {
+  appointment: RescheduleTargetAppointment;
+  role: "patient" | "doctor";
+  onClose: () => void;
+  onRescheduled: () => void | Promise<void>;
+}) {
+  const doctorId = appointment.doctor_id;
+
   const [availability, setAvailability] = useState<AvailabilitySlot[]>([]);
-  const [loadingAvailability, setLoadingAvailability] = useState(false);
+  const [loadingAvailability, setLoadingAvailability] = useState(Boolean(doctorId));
   const [bookedSlots, setBookedSlots] = useState<string[]>([]);
   const [loadingSlots, setLoadingSlots] = useState(false);
   const [newDate, setNewDate] = useState("");
   const [newTime, setNewTime] = useState("");
   const [submitting, setSubmitting] = useState(false);
-  const [error, setError] = useState("");
+  const [error, setError] = useState(
+    doctorId ? "" : "Doctor reference missing for this appointment."
+  );
   const [success, setSuccess] = useState("");
 
-  const todayPkt = getTodayPktString();
-  const doctorId = appointment?.doctor_id;
+  const bookedSlotsAbortRef = useRef<AbortController | null>(null);
+  const bookedRequestSeqRef = useRef(0);
+
+  const todayPkt = getTodayString();
 
   useEffect(() => {
-    if (!isOpen || !appointment) return;
+    if (!doctorId) return;
 
-    setNewDate("");
-    setNewTime("");
-    setBookedSlots([]);
-    setError("");
-    setSuccess("");
+    const controller = new AbortController();
+    let active = true;
 
-    if (!doctorId) {
-      setError("Doctor reference missing for this appointment.");
-      return;
-    }
-
-    const loadAvailability = async () => {
-      try {
-        setLoadingAvailability(true);
-        const res = await fetch(`${API_URL}/api/doctors/${doctorId}/availability`);
+    fetch(`${API_URL}/api/doctors/${doctorId}/availability`, {
+      signal: controller.signal,
+    })
+      .then(async (res) => {
         const data = await res.json();
+        if (!active) return;
         if (res.ok && data.success) {
           setAvailability(data.availability || []);
         } else {
           setError(data.message || "Could not load doctor availability.");
         }
-      } catch {
+      })
+      .catch((err) => {
+        if (!active || (err instanceof DOMException && err.name === "AbortError")) return;
         setError("Unable to load doctor schedule.");
-      } finally {
-        setLoadingAvailability(false);
-      }
-    };
+      })
+      .finally(() => {
+        if (active) setLoadingAvailability(false);
+      });
 
-    loadAvailability();
-  }, [isOpen, appointment, doctorId]);
+    return () => {
+      active = false;
+      controller.abort();
+      bookedSlotsAbortRef.current?.abort();
+    };
+  }, [doctorId]);
 
   useEffect(() => {
-    if (!isOpen) return;
     const handleKey = (e: KeyboardEvent) => {
       if (e.key === "Escape" && !submitting) onClose();
     };
     document.addEventListener("keydown", handleKey);
     return () => document.removeEventListener("keydown", handleKey);
-  }, [isOpen, submitting, onClose]);
+  }, [submitting, onClose]);
 
   const selectedDayAvailability = useMemo(() => {
-    if (!newDate) return null;
-    const dayOfWeek = new Date(`${newDate}T00:00:00`).getDay();
+    if (!newDate || !isValidFutureOrTodayPktDate(newDate)) return null;
+    const dayOfWeek = getCalendarDayOfWeek(newDate);
+    if (dayOfWeek === null) return null;
     return availability.find((a) => a.day_of_week === dayOfWeek && a.is_available) || null;
   }, [newDate, availability]);
 
@@ -137,9 +138,9 @@ export function RescheduleModal({
     let mins = startH * 60 + startM;
     const endMins = endH * 60 + endM;
     const isToday = newDate === todayPkt;
-    const currentPktMins = getCurrentPktMinutes();
-    const currentApptDate = appointment?.appointment_date?.split("T")[0] || "";
-    const currentApptTime = appointment?.appointment_time?.slice(0, 5) || "";
+    const currentPktHHMM = getCurrentPktHHMM();
+    const currentApptDate = appointment.appointment_date?.split("T")[0] || "";
+    const currentApptTime = appointment.appointment_time?.slice(0, 5) || "";
 
     const slots: string[] = [];
     while (mins < endMins) {
@@ -149,7 +150,7 @@ export function RescheduleModal({
 
       const isBooked = bookedSlots.includes(slot);
       const isSameSlot = newDate === currentApptDate && slot === currentApptTime;
-      const isPastToday = isToday && mins <= currentPktMins;
+      const isPastToday = isToday && slot <= currentPktHHMM;
 
       if (!isBooked && !isSameSlot && !isPastToday) {
         slots.push(slot);
@@ -160,38 +161,76 @@ export function RescheduleModal({
   }, [selectedDayAvailability, newDate, bookedSlots, todayPkt, appointment]);
 
   const handleDateChange = async (selectedDate: string) => {
+    bookedSlotsAbortRef.current?.abort();
+    const requestSeq = ++bookedRequestSeqRef.current;
+
     setNewDate(selectedDate);
     setNewTime("");
     setError("");
     setBookedSlots([]);
+    setLoadingSlots(false);
 
     if (!selectedDate || !doctorId) return;
 
-    const dayOfWeek = new Date(`${selectedDate}T00:00:00`).getDay();
-    const hasDay = availability.some((a) => a.day_of_week === dayOfWeek && a.is_available);
+    if (!isValidFutureOrTodayPktDate(selectedDate)) {
+      setError("Please select today or a valid future date (PKT).");
+      return;
+    }
+
+    const dayOfWeek = getCalendarDayOfWeek(selectedDate);
+    const hasDay =
+      dayOfWeek !== null &&
+      availability.some((a) => a.day_of_week === dayOfWeek && a.is_available);
     if (!hasDay) {
       setError("Doctor is not available on the selected day.");
       return;
     }
 
+    const controller = new AbortController();
+    bookedSlotsAbortRef.current = controller;
+
     try {
       setLoadingSlots(true);
-      const res = await fetch(`${API_URL}/api/doctors/${doctorId}/booked-slots?date=${selectedDate}`);
+      const res = await fetch(
+        `${API_URL}/api/doctors/${doctorId}/booked-slots?date=${encodeURIComponent(selectedDate)}`,
+        { signal: controller.signal }
+      );
       const data = await res.json();
+      if (requestSeq !== bookedRequestSeqRef.current) return;
       if (res.ok && data.success) {
         setBookedSlots(data.booked_slots || []);
+      } else {
+        setError(data.message || "Failed to verify booked slots for selected date.");
       }
-    } catch {
+    } catch (err) {
+      if (
+        requestSeq !== bookedRequestSeqRef.current ||
+        (err instanceof DOMException && err.name === "AbortError")
+      ) {
+        return;
+      }
       setError("Failed to verify booked slots for selected date.");
     } finally {
-      setLoadingSlots(false);
+      if (requestSeq === bookedRequestSeqRef.current) {
+        setLoadingSlots(false);
+      }
     }
   };
 
   const handleSubmit = async (e: FormEvent) => {
     e.preventDefault();
-    if (!appointment || !newDate || !newTime) {
+    if (!newDate || !newTime) {
       setError("Please select a new date and time slot.");
+      return;
+    }
+
+    if (!isValidFutureOrTodayPktDate(newDate)) {
+      setError("Please select today or a valid future date (PKT).");
+      return;
+    }
+
+    if (newDate === getTodayString() && newTime <= getCurrentPktHHMM()) {
+      setError("Please choose an upcoming time slot in Pakistan Standard Time.");
       return;
     }
 
@@ -239,8 +278,6 @@ export function RescheduleModal({
     }
   };
 
-  if (!isOpen || !appointment) return null;
-
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/55 backdrop-blur-xs"
@@ -264,7 +301,10 @@ export function RescheduleModal({
                 : `Reschedule ${appointment.doctor_name || "Doctor"}`}
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">
-              Current slot: <strong className="text-slate-700">{formatDate(appointment.appointment_date)} at {formatTime(appointment.appointment_time)}</strong>
+              Current slot:{" "}
+              <strong className="text-slate-700">
+                {formatDate(appointment.appointment_date)} at {formatTime(appointment.appointment_time)}
+              </strong>
             </p>
           </div>
           <button
@@ -291,7 +331,10 @@ export function RescheduleModal({
           )}
 
           <div>
-            <label htmlFor="reschedule-date" className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+            <label
+              htmlFor="reschedule-date"
+              className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5"
+            >
               Select New Date (PKT)
             </label>
             <input
@@ -307,7 +350,10 @@ export function RescheduleModal({
           </div>
 
           <div>
-            <label htmlFor="reschedule-time" className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
+            <label
+              htmlFor="reschedule-time"
+              className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5"
+            >
               Select New Available Time Slot
             </label>
             {loadingSlots ? (

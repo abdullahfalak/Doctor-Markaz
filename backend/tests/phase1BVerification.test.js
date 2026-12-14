@@ -98,6 +98,13 @@ function makeFakePdfBuffer() {
   ]);
 }
 
+function makeFakePngBuffer() {
+  return Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+    "base64"
+  );
+}
+
 function addDaysUtc(daysOffset) {
   const d = new Date();
   d.setUTCHours(0, 0, 0, 0);
@@ -578,7 +585,8 @@ test("Phase 1B End-to-End Integration Suite on Disposable Local PostgreSQL", asy
   assert.equal(backfilled.rows[0].verification_status, "approved");
   assert.equal(backfilled.rows[1].verification_status, "pending");
 
-  const { app } = loadServerAgainstDisposablePool(testPool);
+  const serverExport = loadServerAgainstDisposablePool(testPool);
+  const { app } = serverExport;
   server = http.createServer(app);
   await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
   const addr = server.address();
@@ -1231,6 +1239,211 @@ test("Phase 1B End-to-End Integration Suite on Disposable Local PostgreSQL", asy
     assert.equal(remRun2.status, 200);
     assert.equal(remRun2.data.reminders_created, 0);
   });
+
+  await t.test("8. Vercel handler export, Helmet headers, /api/db-test production guard, 4 MB magic-byte upload & admin phone normalization", async () => {
+    // 1) Export works as callable Express handler AND preserves { app, pool } destructuring
+    assert.equal(typeof serverExport, "function");
+    assert.equal(serverExport.app, app);
+    assert.equal(serverExport.pool, testPool);
+
+    // 2) Helmet security headers present without restrictive CSP or blocking CORS
+    const rootRes = await apiJson(baseUrl, "/");
+    assert.equal(rootRes.status, 200);
+    assert.equal(rootRes.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(rootRes.headers.get("cross-origin-resource-policy"), "cross-origin");
+    assert.equal(rootRes.headers.get("cross-origin-opener-policy"), "same-origin-allow-popups");
+    assert.equal(rootRes.headers.get("content-security-policy"), null);
+
+    // 3) /api/db-test blocked cleanly in production & safe locally
+    const prevNodeEnv = process.env.NODE_ENV;
+    try {
+      process.env.NODE_ENV = "production";
+      const prodDbTest = await apiJson(baseUrl, "/api/db-test");
+      assert.equal(prodDbTest.status, 404);
+      assert.equal(prodDbTest.data.database, undefined);
+      assert.equal(prodDbTest.data.dbUser, undefined);
+      assert.equal(prodDbTest.data.configSource, undefined);
+      assert.equal(prodDbTest.data.error, undefined);
+    } finally {
+      process.env.NODE_ENV = prevNodeEnv;
+    }
+
+    const devDbTest = await apiJson(baseUrl, "/api/db-test");
+    assert.equal(devDbTest.status, 200);
+    assert.equal(devDbTest.data.dbUser, undefined);
+
+    // 4) Profile image uploads accept valid images, reject spoofed bytes, and enforce 4 MB limit
+    const uploadProfileImg = async ({ filename, mimeType, buffer }) => {
+      const form = new FormData();
+      form.append("image", new Blob([buffer], { type: mimeType }), filename);
+      const res = await fetch(`${baseUrl}/api/doctor/upload-image`, {
+        method: "POST",
+        headers: { Authorization: `Bearer ${newDoctorToken}` },
+        body: form,
+      });
+      return { status: res.status, data: await res.json() };
+    };
+
+    const spoofedImg = await uploadProfileImg({
+      filename: "spoof.png",
+      mimeType: "image/png",
+      buffer: makeFakePdfBuffer(),
+    });
+    assert.equal(spoofedImg.status, 400);
+    assert.match(spoofedImg.data.message, /signature verification/i);
+
+    const invalidExtImg = await uploadProfileImg({
+      filename: "vector.svg",
+      mimeType: "image/svg+xml",
+      buffer: Buffer.from("<svg></svg>"),
+    });
+    assert.equal(invalidExtImg.status, 400);
+
+    const oversizedImg = await uploadProfileImg({
+      filename: "huge.png",
+      mimeType: "image/png",
+      buffer: Buffer.concat([makeFakePngBuffer(), Buffer.alloc(4 * 1024 * 1024 + 64, 0)]),
+    });
+    assert.equal(oversizedImg.status, 400);
+    assert.match(oversizedImg.data.message, /4 MB/i);
+
+    const validImg = await uploadProfileImg({
+      filename: "avatar.png",
+      mimeType: "image/png",
+      buffer: makeFakePngBuffer(),
+    });
+    assert.equal(validImg.status, 200);
+    assert.match(validImg.data.imageUrl, /^\/uploads\/.+\.png$/);
+    const savedAvatarPath = path.join(__dirname, "..", validImg.data.imageUrl.replace(/^\//, ""));
+    if (fs.existsSync(savedAvatarPath)) {
+      fs.unlinkSync(savedAvatarPath);
+    }
+
+    // /api/admin/upload-image also enforces 4 MB + magic bytes and accepts valid images
+    const adminForm = new FormData();
+    adminForm.append("image", new Blob([makeFakePngBuffer()], { type: "image/png" }), "admin-avatar.png");
+    const adminUploadRes = await fetch(`${baseUrl}/api/admin/upload-image`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${adminToken}` },
+      body: adminForm,
+    });
+    const adminUploadData = await adminUploadRes.json();
+    assert.equal(adminUploadRes.status, 200);
+    assert.match(adminUploadData.imageUrl, /^\/uploads\/.+\.png$/);
+    const savedAdminAvatarPath = path.join(__dirname, "..", adminUploadData.imageUrl.replace(/^\//, ""));
+    if (fs.existsSync(savedAdminAvatarPath)) {
+      fs.unlinkSync(savedAdminAvatarPath);
+    }
+
+    // 5) Admin doctor creation & editing normalize PK phone numbers, block cross-format dupes, and write audit logs
+    const invalidPhoneCreate = await apiJson(baseUrl, "/api/admin/doctors", {
+      method: "POST",
+      token: adminToken,
+      body: {
+        name: "Dr. Invalid Phone",
+        phone: "12345",
+        password: "StrongPassword123",
+        specialization_id: 1,
+        area_id: 1,
+      },
+    });
+    assert.equal(invalidPhoneCreate.status, 400);
+
+    const validAdminCreate = await apiJson(baseUrl, "/api/admin/doctors", {
+      method: "POST",
+      token: adminToken,
+      body: {
+        name: "Dr. Tariq Admin",
+        email: "TARIQ.ADMIN@MARKAZ.PK",
+        phone: "+92 316 7778889",
+        password: "StrongPassword123",
+        specialization_id: 1,
+        area_id: 1,
+        clinic_name: "Admin Created Clinic",
+        is_verified: true,
+      },
+    });
+    assert.equal(validAdminCreate.status, 201);
+    assert.equal(validAdminCreate.data.doctor.phone, "03167778889");
+    assert.equal(validAdminCreate.data.doctor.email, "tariq.admin@markaz.pk");
+    assert.equal(validAdminCreate.data.doctor.verification_status, "approved");
+
+    const createdDocId = validAdminCreate.data.doctor.id;
+    const createAudit = await testPool.query(
+      `SELECT action, new_status FROM doctor_verification_audit_logs WHERE doctor_id = $1 ORDER BY id ASC`,
+      [createdDocId]
+    );
+    assert.equal(createAudit.rows.length, 1);
+    assert.equal(createAudit.rows[0].action, "admin_created_verified");
+    assert.equal(createAudit.rows[0].new_status, "approved");
+
+    // Cross-format duplicate blocked on POST (0316-7778889 matches stored 03167778889)
+    const dupFormatCreate = await apiJson(baseUrl, "/api/admin/doctors", {
+      method: "POST",
+      token: adminToken,
+      body: {
+        name: "Dr. Dup Format",
+        phone: "0316-7778889",
+        password: "StrongPassword123",
+        specialization_id: 1,
+        area_id: 1,
+      },
+    });
+    assert.equal(dupFormatCreate.status, 409);
+
+    // Cross-format duplicate blocked on PUT (trying to take Patient Zero's phone 03000000002)
+    const dupFormatEdit = await apiJson(baseUrl, `/api/admin/doctors/${createdDocId}`, {
+      method: "PUT",
+      token: adminToken,
+      body: {
+        name: "Dr. Tariq Admin",
+        email: "tariq.admin@markaz.pk",
+        phone: "+92-300-0000002",
+        specialization_id: 1,
+        area_id: 1,
+      },
+    });
+    assert.equal(dupFormatEdit.status, 409);
+
+    // Valid edit normalizes phone and logs audit entry; identical repeat PUT does not duplicate audit log
+    const validEdit = await apiJson(baseUrl, `/api/admin/doctors/${createdDocId}`, {
+      method: "PUT",
+      token: adminToken,
+      body: {
+        name: "Dr. Tariq Admin",
+        email: "tariq.admin@markaz.pk",
+        phone: "0092 316 7778890",
+        specialization_id: 1,
+        area_id: 1,
+        clinic_name: "Updated Admin Clinic",
+      },
+    });
+    assert.equal(validEdit.status, 200);
+    assert.equal(validEdit.data.doctor.phone, "03167778890");
+
+    const repeatEdit = await apiJson(baseUrl, `/api/admin/doctors/${createdDocId}`, {
+      method: "PUT",
+      token: adminToken,
+      body: {
+        name: "Dr. Tariq Admin",
+        email: "tariq.admin@markaz.pk",
+        phone: "+923167778890",
+        specialization_id: 1,
+        area_id: 1,
+        clinic_name: "Updated Admin Clinic",
+      },
+    });
+    assert.equal(repeatEdit.status, 200);
+
+    const editAudits = await testPool.query(
+      `SELECT action FROM doctor_verification_audit_logs WHERE doctor_id = $1 ORDER BY id ASC`,
+      [createdDocId]
+    );
+    assert.deepEqual(
+      editAudits.rows.map((r) => r.action),
+      ["admin_created_verified", "admin_profile_updated"]
+    );
+  });
 });
 
 test("PUT /api/doctor/profile handles missing or null verification_status safely in route guard", async () => {
@@ -1239,7 +1452,20 @@ test("PUT /api/doctor/profile handles missing or null verification_status safely
 
   const mockPool = {
     on() {},
-    async query() {
+    async query(sql) {
+      if (String(sql).includes("FROM public.users u")) {
+        return {
+          rows: [
+            {
+              id: 99,
+              role: "doctor",
+              password_hash: "mock",
+              token_version: null,
+              doctor_verification_status: mockVerificationStatus || null,
+            },
+          ],
+        };
+      }
       return { rows: [] };
     },
     async connect() {
@@ -1298,5 +1524,76 @@ test("PUT /api/doctor/profile handles missing or null verification_status safely
     assert.equal(undefRes.status, 403);
   } finally {
     await new Promise((resolve) => server.close(resolve));
+  }
+});
+
+test("Vercel serverless runtime suppresses app.listen and exports a callable Express handler", () => {
+  const mockPool = {
+    on() {},
+    async query(sql) {
+      if (String(sql).includes("FROM public.users u")) {
+        return {
+          rows: [
+            {
+              id: 99,
+              role: "doctor",
+              password_hash: "mock",
+              token_version: null,
+              doctor_verification_status: mockVerificationStatus || null,
+            },
+          ],
+        };
+      }
+      return { rows: [] };
+    },
+    async connect() {
+      return {
+        async query() {
+          return { rows: [] };
+        },
+        release() {},
+      };
+    },
+  };
+
+  const prevDisable = process.env.DISABLE_SERVER_LISTEN;
+  const prevVercel = process.env.VERCEL;
+  const origListen = http.Server.prototype.listen;
+  let listenCalls = 0;
+
+  http.Server.prototype.listen = function () {
+    listenCalls += 1;
+    return this;
+  };
+
+  const originalLoad = Module._load;
+  Module._load = function (request) {
+    if (request === "pg") {
+      return {
+        Pool: function VercelMockPool() {
+          return mockPool;
+        },
+      };
+    }
+    return originalLoad.apply(this, arguments);
+  };
+
+  try {
+    delete process.env.DISABLE_SERVER_LISTEN;
+    process.env.VERCEL = "1";
+    delete require.cache[require.resolve("../routes/doctorVerificationRoutes")];
+    delete require.cache[require.resolve("../server")];
+    const vercelExport = require("../server");
+    assert.equal(listenCalls, 0);
+    assert.equal(typeof vercelExport, "function");
+    assert.equal(vercelExport.app, vercelExport);
+    assert.equal(vercelExport.pool, mockPool);
+  } finally {
+    http.Server.prototype.listen = origListen;
+    Module._load = originalLoad;
+    if (prevDisable === undefined) delete process.env.DISABLE_SERVER_LISTEN;
+    else process.env.DISABLE_SERVER_LISTEN = prevDisable;
+    if (prevVercel === undefined) delete process.env.VERCEL;
+    else process.env.VERCEL = prevVercel;
   }
 });

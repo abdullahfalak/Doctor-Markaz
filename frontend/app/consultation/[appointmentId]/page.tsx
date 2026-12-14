@@ -1,10 +1,14 @@
 "use client";
 
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { API_URL, formatDate, formatTime } from "@/lib/api";
-import { VideoCallRoom, VideoSessionConfig } from "@/components/VideoCallRoom";
+import {
+  VideoCallRoom,
+  VideoLiveStatusUpdate,
+  VideoSessionConfig,
+} from "@/components/VideoCallRoom";
 
 type ConsultationAppointment = {
   id: number;
@@ -13,18 +17,22 @@ type ConsultationAppointment = {
   appointment_time: string;
   status: string;
   queue_status?: string;
-  token_number?: number | null;
+  token_number?: number | string | null;
   reason?: string | null;
   consultation_mode: string;
   video_call_status: string;
+  consultation_lifecycle?: string;
   video_started_at?: string | null;
   video_ended_at?: string | null;
+  video_patient_waiting_at?: string | null;
+  video_doctor_ready_at?: string | null;
   doctor_name: string;
   clinic_name?: string | null;
   specialization?: string | null;
   patient_name: string;
   can_complete?: boolean;
   doctor_has_joined?: boolean;
+  patient_waiting?: boolean;
 };
 
 type JoinWindow = {
@@ -33,10 +41,41 @@ type JoinWindow = {
   minutesUntilOpen?: number;
 } | null;
 
+const LIFECYCLE_BADGE: Record<string, { label: string; badgeClass: string }> = {
+  scheduled: {
+    label: "Scheduled",
+    badgeClass: "bg-slate-100 text-slate-700 border-slate-200",
+  },
+  waiting: {
+    label: "Patient Waiting",
+    badgeClass: "bg-amber-50 text-amber-800 border-amber-200",
+  },
+  connecting: {
+    label: "Connecting",
+    badgeClass: "bg-sky-50 text-sky-800 border-sky-200",
+  },
+  in_consultation: {
+    label: "In Consultation",
+    badgeClass: "bg-emerald-50 text-emerald-800 border-emerald-200",
+  },
+  completed: {
+    label: "Completed",
+    badgeClass: "bg-teal-50 text-[#0F766E] border-teal-200",
+  },
+  cancelled: {
+    label: "Cancelled",
+    badgeClass: "bg-rose-50 text-rose-700 border-rose-200",
+  },
+  connection_failed: {
+    label: "Connection Failed",
+    badgeClass: "bg-rose-50 text-rose-800 border-rose-200",
+  },
+};
+
 export default function VideoConsultationPage() {
   const params = useParams();
   const router = useRouter();
-  const appointmentId = params.appointmentId;
+  const appointmentId = Number(params.appointmentId);
 
   const [role, setRole] = useState<string>("");
   const [loading, setLoading] = useState(true);
@@ -48,15 +87,21 @@ export default function VideoConsultationPage() {
 
   const [callActive, setCallActive] = useState(false);
   const [startingCall, setStartingCall] = useState(false);
+  const [enteringWaiting, setEnteringWaiting] = useState(false);
   const [completingCall, setCompletingCall] = useState(false);
+  const [confirmCompleteLobby, setConfirmCompleteLobby] = useState(false);
   const [actionFeedback, setActionFeedback] = useState("");
 
   const dashboardHref = role === "doctor" ? "/doctor-dashboard" : "/dashboard";
+  const latestSessionReqRef = useRef(0);
+  const activeAbortRef = useRef<AbortController | null>(null);
 
   const fetchSession = useCallback(
     async (silent = false) => {
-      const token = localStorage.getItem("doctorMarkazToken");
-      const rawUser = localStorage.getItem("doctorMarkazUser");
+      const token =
+        typeof window !== "undefined" ? localStorage.getItem("doctorMarkazToken") : null;
+      const rawUser =
+        typeof window !== "undefined" ? localStorage.getItem("doctorMarkazUser") : null;
 
       if (!token || !rawUser) {
         router.push(
@@ -77,6 +122,11 @@ export default function VideoConsultationPage() {
         setLoading(true);
       }
 
+      const reqId = ++latestSessionReqRef.current;
+      activeAbortRef.current?.abort();
+      const controller = new AbortController();
+      activeAbortRef.current = controller;
+
       try {
         const res = await fetch(
           `${API_URL}/api/appointments/${appointmentId}/video-session`,
@@ -84,8 +134,13 @@ export default function VideoConsultationPage() {
             headers: {
               Authorization: `Bearer ${token}`,
             },
+            signal: controller.signal,
           }
         );
+
+        if (controller.signal.aborted || reqId !== latestSessionReqRef.current) {
+          return;
+        }
 
         if (res.status === 401) {
           localStorage.removeItem("doctorMarkazToken");
@@ -95,6 +150,9 @@ export default function VideoConsultationPage() {
         }
 
         const data = await res.json();
+        if (controller.signal.aborted || reqId !== latestSessionReqRef.current) {
+          return;
+        }
 
         if (!res.ok || !data.success) {
           setErrorCode(data.code || "");
@@ -112,12 +170,15 @@ export default function VideoConsultationPage() {
         setAppointment(data.appointment);
         setSession(data.session);
         setJoinWindow(data.joinWindow || null);
-      } catch {
-        if (!silent) {
+      } catch (err) {
+        if ((err as { name?: string })?.name === "AbortError") {
+          return;
+        }
+        if (!silent && reqId === latestSessionReqRef.current) {
           setErrorMessage("Unable to connect to the Doctor Markaz server.");
         }
       } finally {
-        if (!silent) {
+        if (!silent && !controller.signal.aborted && reqId === latestSessionReqRef.current) {
           setLoading(false);
         }
       }
@@ -126,19 +187,84 @@ export default function VideoConsultationPage() {
   );
 
   useEffect(() => {
-    if (appointmentId) {
-      fetchSession(false);
+    if (Number.isInteger(appointmentId) && appointmentId > 0) {
+      void Promise.resolve().then(() => fetchSession(false));
     }
+    return () => {
+      activeAbortRef.current?.abort();
+    };
   }, [appointmentId, fetchSession]);
 
-  // Poll status every 8 seconds while waiting in lobby so patient sees doctor joining immediately
+  // Poll lobby status only while page is visible and active call socket is not yet mounted
   useEffect(() => {
-    if (callActive) return;
+    if (callActive) return undefined;
+    const handleVisibility = () => {
+      if (document.visibilityState === "visible") {
+        void fetchSession(true);
+      }
+    };
     const interval = setInterval(() => {
-      fetchSession(true);
-    }, 8000);
-    return () => clearInterval(interval);
+      if (document.visibilityState === "visible") {
+        void fetchSession(true);
+      }
+    }, 6000);
+    document.addEventListener("visibilitychange", handleVisibility);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener("visibilitychange", handleVisibility);
+    };
   }, [callActive, fetchSession]);
+
+  const handleLiveStatusSync = useCallback((update: VideoLiveStatusUpdate) => {
+    setAppointment((prev) => {
+      if (!prev) return prev;
+      return {
+        ...prev,
+        ...(update.doctorReady !== undefined ? { doctor_has_joined: update.doctorReady } : {}),
+        ...(update.patientWaiting !== undefined
+          ? { patient_waiting: update.patientWaiting }
+          : {}),
+        ...(update.lifecycle ? { consultation_lifecycle: update.lifecycle } : {}),
+      };
+    });
+  }, []);
+
+  const handlePatientEnterWaitingAndJoin = async (joinCallImmediately = false) => {
+    const token = localStorage.getItem("doctorMarkazToken");
+    if (!token) {
+      router.push("/login");
+      return;
+    }
+
+    setActionFeedback("");
+    try {
+      setEnteringWaiting(true);
+      const res = await fetch(
+        `${API_URL}/api/appointments/${appointmentId}/video/waiting`,
+        {
+          method: "POST",
+          headers: { Authorization: `Bearer ${token}` },
+        }
+      );
+
+      const data = await res.json();
+      if (!res.ok || !data.success) {
+        setActionFeedback(data.message || "Unable to enter video waiting room.");
+        return;
+      }
+
+      if (data.session) setSession(data.session);
+      if (data.appointment) setAppointment(data.appointment);
+
+      if (joinCallImmediately) {
+        setCallActive(true);
+      }
+    } catch {
+      setActionFeedback("Unable to update waiting room status right now.");
+    } finally {
+      setEnteringWaiting(false);
+    }
+  };
 
   const handleDoctorStartCall = async () => {
     const token = localStorage.getItem("doctorMarkazToken");
@@ -174,6 +300,7 @@ export default function VideoConsultationPage() {
           ? {
               ...prev,
               video_call_status: "in_progress",
+              consultation_lifecycle: "in_consultation",
               doctor_has_joined: true,
             }
           : prev
@@ -193,6 +320,7 @@ export default function VideoConsultationPage() {
       return;
     }
 
+    setConfirmCompleteLobby(false);
     setActionFeedback("");
     try {
       setCompletingCall(true);
@@ -227,6 +355,9 @@ export default function VideoConsultationPage() {
     setCallActive(false);
     router.push(dashboardHref);
   };
+
+  const lifecycleKey = appointment?.consultation_lifecycle || "scheduled";
+  const lifecycleBadge = LIFECYCLE_BADGE[lifecycleKey] || LIFECYCLE_BADGE.scheduled;
 
   return (
     <main className="min-h-screen bg-[#F8FAFC] text-[#1E293B] antialiased">
@@ -302,7 +433,8 @@ export default function VideoConsultationPage() {
                     Scheduled Date &amp; Time
                   </span>
                   <p className="mt-1 font-bold text-slate-800">
-                    {formatDate(appointment.appointment_date)} at {formatTime(appointment.appointment_time)} PKT
+                    {formatDate(appointment.appointment_date)} at{" "}
+                    {formatTime(appointment.appointment_time)} PKT
                   </p>
                 </div>
                 <div>
@@ -321,7 +453,7 @@ export default function VideoConsultationPage() {
             <div className="flex flex-wrap items-center gap-3">
               <button
                 type="button"
-                onClick={() => fetchSession(false)}
+                onClick={() => void fetchSession(false)}
                 className="min-h-[44px] rounded-xl border border-teal-200 bg-teal-50 hover:bg-teal-100 px-4 py-2 text-xs sm:text-sm font-bold text-[#0F766E] transition cursor-pointer"
               >
                 Refresh Status
@@ -342,29 +474,49 @@ export default function VideoConsultationPage() {
                 <div className="min-w-0">
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="rounded-full bg-indigo-50 border border-indigo-200 px-2.5 py-0.5 text-[11px] font-bold text-indigo-700">
-                      📹 Online Video Consultation
+                      Secure Video Consultation
                     </span>
                     <span
-                      className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
-                        appointment.doctor_has_joined || appointment.video_call_status === "in_progress"
-                          ? "bg-emerald-50 border-emerald-200 text-emerald-700"
-                          : "bg-amber-50 border-amber-200 text-amber-800"
-                      }`}
+                      data-testid="lobby-lifecycle-badge"
+                      className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${lifecycleBadge.badgeClass}`}
                     >
-                      {appointment.doctor_has_joined || appointment.video_call_status === "in_progress"
-                        ? "Doctor In Room"
-                        : "Waiting for Doctor to Join"}
+                      {lifecycleBadge.label}
                     </span>
+                    {role === "doctor" && appointment.patient_waiting && (
+                      <span
+                        data-testid="lobby-patient-waiting-badge"
+                        className="rounded-full border border-amber-200 bg-amber-50 px-2.5 py-0.5 text-[11px] font-bold text-amber-800"
+                      >
+                        Patient In Waiting Room
+                      </span>
+                    )}
+                    {role === "patient" && (
+                      <span
+                        data-testid="lobby-doctor-status"
+                        className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
+                          appointment.doctor_has_joined
+                            ? "bg-emerald-50 border-emerald-200 text-emerald-700"
+                            : "bg-slate-100 border-slate-200 text-slate-600"
+                        }`}
+                      >
+                        {appointment.doctor_has_joined
+                          ? "Doctor Ready"
+                          : "Doctor Not Yet Joined"}
+                      </span>
+                    )}
                   </div>
 
                   <h1 className="text-lg sm:text-2xl font-extrabold text-[#1E293B] mt-2 break-words">
                     {role === "doctor"
                       ? `Patient: ${appointment.patient_name}`
-                      : `${appointment.doctor_name}${appointment.specialization ? ` (${appointment.specialization})` : ""}`}
+                      : `${appointment.doctor_name}${
+                          appointment.specialization ? ` (${appointment.specialization})` : ""
+                        }`}
                   </h1>
 
                   <p className="text-xs sm:text-sm text-slate-600 mt-1">
-                    {formatDate(appointment.appointment_date)} at {formatTime(appointment.appointment_time)} PKT
+                    {formatDate(appointment.appointment_date)} at{" "}
+                    {formatTime(appointment.appointment_time)} PKT
                     {appointment.token_number ? ` • Token #${appointment.token_number}` : ""}
                   </p>
                 </div>
@@ -374,21 +526,23 @@ export default function VideoConsultationPage() {
                     {!callActive && (
                       <button
                         type="button"
-                        onClick={handleDoctorStartCall}
+                        onClick={() => void handleDoctorStartCall()}
                         disabled={startingCall}
                         className="min-h-[44px] rounded-xl bg-indigo-600 hover:bg-indigo-700 px-5 py-2.5 text-xs sm:text-sm font-bold text-white shadow-xs transition cursor-pointer disabled:opacity-55"
                       >
                         {startingCall
-                          ? "Starting Video Room..."
-                          : appointment.video_call_status === "in_progress"
+                          ? "Opening Room..."
+                          : appointment.doctor_has_joined
                           ? "Rejoin Video Call"
-                          : "Start Video Call"}
+                          : appointment.patient_waiting
+                          ? "Admit Patient & Start Call"
+                          : "Start Video Consultation"}
                       </button>
                     )}
 
                     <button
                       type="button"
-                      onClick={handleDoctorCompleteCall}
+                      onClick={() => setConfirmCompleteLobby(true)}
                       disabled={completingCall}
                       className="min-h-[44px] rounded-xl bg-[#0F766E] hover:bg-[#115E59] px-4 py-2.5 text-xs sm:text-sm font-bold text-white shadow-xs transition cursor-pointer disabled:opacity-55"
                     >
@@ -398,6 +552,31 @@ export default function VideoConsultationPage() {
                 )}
               </div>
 
+              {confirmCompleteLobby && (
+                <div className="mt-4 rounded-2xl border border-amber-200 bg-amber-50 p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                  <p className="text-xs sm:text-sm font-bold text-amber-900">
+                    Mark this video consultation as Completed? This ends the room for both participants.
+                  </p>
+                  <div className="flex items-center gap-2 shrink-0">
+                    <button
+                      type="button"
+                      onClick={() => setConfirmCompleteLobby(false)}
+                      className="rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-bold text-slate-700 cursor-pointer"
+                    >
+                      Cancel
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleDoctorCompleteCall()}
+                      disabled={completingCall}
+                      className="rounded-lg bg-[#0F766E] px-4 py-1.5 text-xs font-bold text-white cursor-pointer"
+                    >
+                      Confirm Complete
+                    </button>
+                  </div>
+                </div>
+              )}
+
               {appointment.reason && (
                 <p className="mt-3 rounded-xl bg-slate-50 border border-slate-100 px-3.5 py-2.5 text-xs text-slate-600">
                   <strong className="text-slate-800">Consultation Reason:</strong> {appointment.reason}
@@ -406,59 +585,79 @@ export default function VideoConsultationPage() {
 
               {actionFeedback && (
                 <div className="mt-3 rounded-xl border border-rose-200 bg-rose-50 px-3.5 py-2.5 text-xs font-semibold text-rose-700">
-                  ⚠️ {actionFeedback}
+                  {actionFeedback}
                 </div>
               )}
             </div>
 
-            {/* Active Embedded Jitsi Call or Role Pre-Join Waiting Lobby */}
+            {/* Active WebRTC P2P Video Room or Waiting Lobby */}
             {callActive ? (
               <VideoCallRoom
+                appointmentId={appointment.id}
                 session={session}
                 onLeave={handleLeaveCall}
                 onDoctorComplete={role === "doctor" ? handleDoctorCompleteCall : undefined}
+                onStatusSync={handleLiveStatusSync}
                 completing={completingCall}
               />
             ) : (
               <div className="rounded-2xl sm:rounded-3xl border border-slate-200 bg-white p-6 sm:p-8 shadow-sm space-y-5">
-                {session.isPrototype && (
+                {session.notice && (
                   <div className="rounded-2xl border border-amber-200 bg-amber-50 p-4 text-xs text-amber-900 leading-relaxed">
-                    <strong>Prototype Notice (Public Jitsi meet.jit.si):</strong> This embedded video prototype is strictly for synthetic testing and is <strong>not approved for real patient consultations</strong> until provider-level JWT room authentication is enabled via JaaS or self-hosted Jitsi. Calls are not recorded.
+                    {session.notice}
                   </div>
                 )}
 
                 {role === "patient" ? (
                   <div className="space-y-4">
                     <h2 className="text-base sm:text-lg font-extrabold text-[#1E293B]">
-                      {appointment.doctor_has_joined || appointment.video_call_status === "in_progress"
+                      {appointment.doctor_has_joined
                         ? "Your Doctor Is Ready in the Consultation Room"
-                        : "Waiting Room — Scheduled Online Video Consultation"}
+                        : appointment.patient_waiting
+                        ? "Waiting Room — Your Doctor Has Been Notified"
+                        : "Enter Waiting Room for Your Video Consultation"}
                     </h2>
                     <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                      {appointment.doctor_has_joined || appointment.video_call_status === "in_progress"
-                        ? `${appointment.doctor_name} has joined the video room. Click Join Video Call below to connect directly inside Doctor Markaz.`
-                        : `Your appointment is confirmed for ${formatDate(appointment.appointment_date)} at ${formatTime(
+                      {appointment.doctor_has_joined
+                        ? `${appointment.doctor_name} has joined and started the room. Allow camera & microphone access to join your secure call.`
+                        : `Your consultation is scheduled for ${formatDate(
+                            appointment.appointment_date
+                          )} at ${formatTime(
                             appointment.appointment_time
-                          )} PKT. ${appointment.doctor_name} has not started the call yet — you will receive a notification once they join, or you may enter the room now to wait.`}
+                          )} PKT. Click below to notify your doctor that you are ready in the waiting room, or enter the video room to connect as soon as the doctor joins.`}
                     </p>
 
                     <div className="flex flex-wrap items-center gap-3 pt-1">
                       <button
                         type="button"
-                        onClick={() => setCallActive(true)}
-                        className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 px-6 py-2.5 text-xs sm:text-sm font-bold text-white shadow-xs transition cursor-pointer"
+                        disabled={enteringWaiting}
+                        onClick={() => void handlePatientEnterWaitingAndJoin(true)}
+                        className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 px-6 py-2.5 text-xs sm:text-sm font-bold text-white shadow-xs transition cursor-pointer disabled:opacity-55"
                       >
                         <span>📹</span>
                         <span>
-                          {appointment.doctor_has_joined || appointment.video_call_status === "in_progress"
+                          {enteringWaiting
+                            ? "Entering Room..."
+                            : appointment.doctor_has_joined
                             ? "Join Video Call Now"
-                            : "Enter Embedded Video Room"}
+                            : "Join Waiting Room & Connect Devices"}
                         </span>
                       </button>
 
+                      {!appointment.patient_waiting && (
+                        <button
+                          type="button"
+                          disabled={enteringWaiting}
+                          onClick={() => void handlePatientEnterWaitingAndJoin(false)}
+                          className="min-h-[44px] rounded-xl border border-teal-200 bg-teal-50 hover:bg-teal-100 px-4 py-2.5 text-xs sm:text-sm font-bold text-[#0F766E] transition cursor-pointer"
+                        >
+                          Notify Doctor I Am Waiting
+                        </button>
+                      )}
+
                       <button
                         type="button"
-                        onClick={() => fetchSession(false)}
+                        onClick={() => void fetchSession(false)}
                         className="min-h-[44px] rounded-xl border border-slate-200 bg-white hover:border-[#0F766E] px-4 py-2.5 text-xs sm:text-sm font-bold text-slate-700 transition cursor-pointer"
                       >
                         Check Doctor Status
@@ -468,21 +667,36 @@ export default function VideoConsultationPage() {
                 ) : (
                   <div className="space-y-4">
                     <h2 className="text-base sm:text-lg font-extrabold text-[#1E293B]">
-                      Ready to Start Video Consultation
+                      {appointment.patient_waiting
+                        ? `${appointment.patient_name} Is Waiting to Connect`
+                        : "Start Doctor Video Room"}
                     </h2>
                     <p className="text-xs sm:text-sm text-slate-600 leading-relaxed">
-                      Clicking <strong>Start Video Call</strong> launches the embedded Jitsi room inside Doctor Markaz and sends an in-app notification to {appointment.patient_name}. Leaving the room does not complete the appointment until you click <strong>Complete Consultation</strong>.
+                      Clicking{" "}
+                      <strong>
+                        {appointment.patient_waiting
+                          ? "Admit Patient & Start Video Call"
+                          : "Start Secure Video Call"}
+                      </strong>{" "}
+                      opens the encrypted P2P consultation room and notifies{" "}
+                      {appointment.patient_name}. Closing a browser tab never marks the appointment completed until you click <strong>Complete Consultation</strong>.
                     </p>
 
                     <div className="flex flex-wrap items-center gap-3 pt-1">
                       <button
                         type="button"
-                        onClick={handleDoctorStartCall}
+                        onClick={() => void handleDoctorStartCall()}
                         disabled={startingCall}
                         className="min-h-[44px] inline-flex items-center justify-center gap-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 px-6 py-2.5 text-xs sm:text-sm font-bold text-white shadow-xs transition cursor-pointer disabled:opacity-55"
                       >
                         <span>📹</span>
-                        <span>{startingCall ? "Starting Room..." : "Start Embedded Video Call"}</span>
+                        <span>
+                          {startingCall
+                            ? "Starting Room..."
+                            : appointment.patient_waiting
+                            ? "Admit Patient & Start Video Call"
+                            : "Start Secure Video Call"}
+                        </span>
                       </button>
                     </div>
                   </div>

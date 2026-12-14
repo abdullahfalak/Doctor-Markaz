@@ -22,8 +22,12 @@ export type DoctorProfileData = {
   bio: string | null;
   profile_image: string | null;
   is_verified: boolean;
+  verification_status?: string | null;
   supports_video?: boolean;
   video_feature_enabled?: boolean;
+  video_provider?: string;
+  video_has_turn?: boolean;
+  video_notice?: string;
   created_at?: string;
 };
 
@@ -34,7 +38,7 @@ type LookupOption = {
 
 type DoctorProfileSectionProps = {
   onProfileUpdated: (updatedName: string, newToken?: string) => void;
-  onUnauthorized: () => void;
+  onUnauthorized: (reason?: string) => void;
   onGoToSchedule: () => void;
 };
 
@@ -99,7 +103,9 @@ export function DoctorProfileSection({
   const [specializations, setSpecializations] = useState<LookupOption[]>([]);
   const [areas, setAreas] = useState<LookupOption[]>([]);
 
+  const [profile, setProfile] = useState<DoctorProfileData | null>(null);
   const [isVerified, setIsVerified] = useState(false);
+  const [verificationStatus, setVerificationStatus] = useState<string>("");
   const [phone, setPhone] = useState("");
   const [email, setEmail] = useState("");
 
@@ -115,6 +121,8 @@ export function DoctorProfileSection({
   const [profileImage, setProfileImage] = useState<string | null>(null);
   const [supportsVideo, setSupportsVideo] = useState(false);
   const [videoFeatureEnabled, setVideoFeatureEnabled] = useState(false);
+  const [videoHasTurn, setVideoHasTurn] = useState(false);
+  const [videoNotice, setVideoNotice] = useState("");
 
   const [uploadingImage, setUploadingImage] = useState(false);
   const [uploadError, setUploadError] = useState("");
@@ -159,7 +167,8 @@ export function DoctorProfileSection({
       }
 
       const profData = await profRes.json();
-      if (!profRes.ok || !profData.success) {
+      if (!profRes.ok || !profData.success || !profData.profile) {
+        setProfile(null);
         setLoadError(profData.message || "Failed to load doctor profile.");
         return;
       }
@@ -175,10 +184,12 @@ export function DoctorProfileSection({
       }
 
       const p: DoctorProfileData = profData.profile;
+      setProfile(p);
       setName(p.name || "");
       setEmail(p.email || "");
       setPhone(p.phone || "");
       setIsVerified(Boolean(p.is_verified));
+      setVerificationStatus(p.verification_status || "");
       setSpecializationId(p.specialization_id ? String(p.specialization_id) : "");
       setAreaId(p.area_id ? String(p.area_id) : "");
       setQualification(p.qualification || "");
@@ -190,7 +201,10 @@ export function DoctorProfileSection({
       setProfileImage(p.profile_image || null);
       setSupportsVideo(Boolean(p.supports_video));
       setVideoFeatureEnabled(Boolean(p.video_feature_enabled));
+      setVideoHasTurn(Boolean(p.video_has_turn));
+      setVideoNotice(p.video_notice || "");
     } catch {
+      setProfile(null);
       setLoadError("Unable to connect to server to load your profile.");
     } finally {
       setLoading(false);
@@ -198,7 +212,15 @@ export function DoctorProfileSection({
   }, [onUnauthorized]);
 
   useEffect(() => {
-    loadData();
+    let cancelled = false;
+    void Promise.resolve().then(() => {
+      if (!cancelled) {
+        void loadData();
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
   }, [loadData]);
 
   const handleImageUpload = async (e: ChangeEvent<HTMLInputElement>) => {
@@ -270,6 +292,12 @@ export function DoctorProfileSection({
       return;
     }
 
+    const parsedFee = consultationFee === "" ? 0 : Number(consultationFee);
+    if (!Number.isFinite(parsedFee) || parsedFee < 0 || parsedFee > 1000000) {
+      setProfileError("Consultation fee must be between Rs. 0 and Rs. 1,000,000.");
+      return;
+    }
+
     const token = localStorage.getItem("doctorMarkazToken");
     if (!token) {
       onUnauthorized();
@@ -311,11 +339,15 @@ export function DoctorProfileSection({
       }
 
       const updated: DoctorProfileData = data.profile;
+      setProfile(updated);
       setName(updated.name || "");
       setIsVerified(Boolean(updated.is_verified));
+      setVerificationStatus(updated.verification_status || "");
       setProfileImage(updated.profile_image || null);
       setSupportsVideo(Boolean(updated.supports_video));
       setVideoFeatureEnabled(Boolean(updated.video_feature_enabled));
+      setVideoHasTurn(Boolean(updated.video_has_turn));
+      setVideoNotice(updated.video_notice || "");
       onProfileUpdated(updated.name, data.token);
       setUploadSuccess("");
       setProfileSuccess(data.message || "Doctor profile updated successfully.");
@@ -382,6 +414,17 @@ export function DoctorProfileSection({
       setCurrentPassword("");
       setNewPassword("");
       setConfirmPassword("");
+
+      if (data.session_revoked) {
+        localStorage.removeItem("doctorMarkazToken");
+        localStorage.removeItem("doctorMarkazUser");
+        setPasswordSuccess(
+          data.message || "Password updated successfully. Redirecting to login..."
+        );
+        onUnauthorized("password_changed");
+        return;
+      }
+
       setPasswordSuccess(data.message || "Password updated successfully.");
     } catch {
       setPasswordError("Unable to connect to server.");
@@ -418,6 +461,53 @@ export function DoctorProfileSection({
     );
   }
 
+  const isApprovedVerified =
+    Boolean(isVerified) && (!verificationStatus || verificationStatus === "approved");
+
+  const verificationBadgeLabel = isApprovedVerified
+    ? "PMDC Verified"
+    : verificationStatus === "under_review"
+      ? "Under Admin Review"
+      : verificationStatus === "resubmission_required"
+        ? "Resubmission Required"
+        : verificationStatus === "rejected"
+          ? "Verification Rejected"
+          : verificationStatus === "suspended"
+            ? "Verification Suspended"
+            : "Pending PMDC Verification";
+
+  if (!loading && loadError && !profile) {
+    return (
+      <div className="rounded-2xl sm:rounded-3xl border border-rose-200 bg-rose-50 p-6 sm:p-8 shadow-2xs space-y-4">
+        <div className="space-y-1.5">
+          <h2 className="text-base sm:text-lg font-extrabold text-rose-900">
+            Unable to Load Doctor Profile
+          </h2>
+          <p className="text-xs sm:text-sm font-semibold text-rose-700">{loadError}</p>
+          <p className="text-xs text-rose-700/80">
+            Please retry or sign out and log back in to refresh your doctor session.
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-3">
+          <button
+            type="button"
+            onClick={loadData}
+            className="min-h-[44px] rounded-xl border border-rose-300 bg-white px-4 py-2 text-xs sm:text-sm font-bold text-rose-700 hover:bg-rose-100 cursor-pointer"
+          >
+            Retry
+          </button>
+          <button
+            type="button"
+            onClick={() => onUnauthorized()}
+            className="min-h-[44px] rounded-xl bg-rose-600 hover:bg-rose-700 px-4 py-2 text-xs sm:text-sm font-bold text-white cursor-pointer"
+          >
+            Sign In Again
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-6">
       {loadError && (
@@ -439,7 +529,7 @@ export function DoctorProfileSection({
           <div className="flex flex-col sm:flex-row sm:items-center gap-4 min-w-0">
             <div className="h-20 w-20 sm:h-24 sm:w-24 rounded-2xl overflow-hidden bg-gradient-to-br from-teal-50 to-teal-100 border border-teal-200/80 flex items-center justify-center shrink-0">
               {resolvedImageUrl ? (
-                <img src={resolvedImageUrl} alt={name || "Doctor"} className="h-full w-full object-cover" />
+                <img src={resolvedImageUrl} alt={name || "Doctor profile"} className="h-full w-full object-cover" />
               ) : (
                 <span className="text-2xl font-extrabold text-[#0F766E]">{initials}</span>
               )}
@@ -448,22 +538,22 @@ export function DoctorProfileSection({
             <div className="min-w-0 space-y-1.5">
               <div className="flex flex-wrap items-center gap-2">
                 <h2 className="text-lg sm:text-xl font-extrabold text-[#1E293B] break-words">
-                  Dr. {name || "Doctor"}
+                  {name ? `Dr. ${name.replace(/^Dr\.?\s+/i, "")}` : "Doctor Profile"}
                 </h2>
-                {isVerified ? (
+                {isApprovedVerified ? (
                   <span
                     data-testid="pmdc-status-badge"
                     className="inline-flex items-center gap-1 rounded-full bg-emerald-50 border border-emerald-200 px-2.5 py-0.5 text-[11px] font-bold text-emerald-700"
                   >
                     <IconShieldCheck className="w-3.5 h-3.5 text-emerald-600" />
-                    <span>PMDC Verified</span>
+                    <span>{verificationBadgeLabel}</span>
                   </span>
                 ) : (
                   <span
                     data-testid="pmdc-status-badge"
                     className="inline-flex items-center gap-1 rounded-full bg-amber-50 border border-amber-200 px-2.5 py-0.5 text-[11px] font-bold text-amber-800"
                   >
-                    <span>Pending PMDC Verification</span>
+                    <span>{verificationBadgeLabel}</span>
                   </span>
                 )}
               </div>
@@ -586,7 +676,7 @@ export function DoctorProfileSection({
 
               <div>
                 <label htmlFor="doc-profile-area" className="block text-[11px] font-bold uppercase tracking-wider text-slate-500 mb-1.5">
-                  Practice Area <span className="text-rose-500">*</span>
+                  Peshawar Practice Area <span className="text-rose-500">*</span>
                 </label>
                 <select
                   id="doc-profile-area"
@@ -595,7 +685,7 @@ export function DoctorProfileSection({
                   required
                   className="w-full min-h-[44px] rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-base sm:text-sm text-[#1E293B] outline-none transition focus:border-[#0F766E] focus:bg-white focus:ring-4 focus:ring-teal-500/10"
                 >
-                  <option value="">Select area</option>
+                  <option value="">Select Peshawar area</option>
                   {areas.map((a) => (
                     <option key={a.id} value={a.id}>
                       {a.name}
@@ -675,7 +765,7 @@ export function DoctorProfileSection({
                   value={address}
                   onChange={(e) => setAddress(e.target.value)}
                   maxLength={1000}
-                  placeholder="Full street/hospital address"
+                  placeholder="Full clinic street/sector address in Peshawar"
                   className="w-full min-h-[44px] rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 py-2.5 text-base sm:text-sm text-[#1E293B] outline-none transition focus:border-[#0F766E] focus:bg-white focus:ring-4 focus:ring-teal-500/10"
                 />
               </div>
@@ -710,11 +800,10 @@ export function DoctorProfileSection({
                         Accept Online Video Consultations
                       </label>
                       <span
-                        className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${
-                          supportsVideo
-                            ? "bg-emerald-50 border-emerald-200 text-emerald-700"
-                            : "bg-slate-100 border-slate-200 text-slate-600"
-                        }`}
+                        className={`rounded-full border px-2.5 py-0.5 text-[11px] font-bold ${supportsVideo
+                          ? "bg-emerald-50 border-emerald-200 text-emerald-700"
+                          : "bg-slate-100 border-slate-200 text-slate-600"
+                          }`}
                       >
                         {supportsVideo ? "ON" : "OFF"}
                       </span>
@@ -729,38 +818,43 @@ export function DoctorProfileSection({
                     type="button"
                     role="switch"
                     aria-checked={supportsVideo}
-                    disabled={!isVerified || (!videoFeatureEnabled && !supportsVideo)}
+                    disabled={!isApprovedVerified || (!videoFeatureEnabled && !supportsVideo)}
                     onClick={() => setSupportsVideo((prev) => !prev)}
-                    className={`relative inline-flex h-8 w-14 shrink-0 items-center rounded-full border transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${
-                      supportsVideo
-                        ? "bg-[#0F766E] border-[#0F766E]"
-                        : "bg-slate-200 border-slate-300"
-                    }`}
+                    className={`relative inline-flex h-8 w-14 shrink-0 items-center rounded-full border transition cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${supportsVideo
+                      ? "bg-[#0F766E] border-[#0F766E]"
+                      : "bg-slate-200 border-slate-300"
+                      }`}
                   >
                     <span className="sr-only">Toggle Accept Online Video Consultations</span>
                     <span
-                      className={`inline-block h-6 w-6 transform rounded-full bg-white shadow-sm transition ${
-                        supportsVideo ? "translate-x-7" : "translate-x-1"
-                      }`}
+                      className={`inline-block h-6 w-6 transform rounded-full bg-white shadow-sm transition ${supportsVideo ? "translate-x-7" : "translate-x-1"
+                        }`}
                     />
                   </button>
                 </div>
 
-                {!isVerified && (
+                {!isApprovedVerified && (
                   <p className="mt-2.5 text-xs font-semibold text-amber-800 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2">
                     Only PMDC-verified doctors can enable Online Video Consultations.
                   </p>
                 )}
 
-                {isVerified && !videoFeatureEnabled && (
+                {isApprovedVerified && !videoFeatureEnabled && (
                   <p className="mt-2.5 text-xs font-semibold text-slate-700 bg-white border border-slate-200 rounded-xl px-3 py-2">
-                    Online Video Consultations prototype is disabled on this deployment configuration.
+                    Online Video Consultations are currently disabled on this deployment configuration.
                   </p>
                 )}
 
                 {supportsVideo && videoFeatureEnabled && (
-                  <p className="mt-2.5 text-[11px] font-medium text-amber-900 bg-amber-50 border border-amber-200 rounded-xl px-3 py-2 leading-relaxed">
-                    Prototype Notice: Uses free public Jitsi (meet.jit.si) for synthetic testing only — not approved for real patient consultations until JaaS or self-hosted JWT room authentication is enabled.
+                  <p
+                    data-testid="doctor-profile-video-notice"
+                    className={`mt-2.5 text-[11px] font-medium rounded-xl px-3 py-2 leading-relaxed border ${videoHasTurn
+                      ? "text-teal-900 bg-teal-50 border-teal-200"
+                      : "text-amber-900 bg-amber-50 border-amber-200"
+                      }`}
+                  >
+                    {videoNotice ||
+                      "Native WebRTC P2P mode (public STUN only): TURN relay credentials are not configured in this environment. Calls on strict symmetric NATs, hospital firewalls, or carrier CGNAT may fail to connect without an external TURN server."}
                   </p>
                 )}
               </div>

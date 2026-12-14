@@ -1,0 +1,51 @@
+name: PMDC Expiry Daily Check
+
+on:
+  schedule:
+    - cron: "5 19 * * *" # 00:05 AM Asia/Karachi (UTC+5)
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: pmdc-expiry-cron
+  cancel-in-progress: false
+
+jobs:
+  trigger-pmdc-expiry:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+
+    steps:
+      - name: Trigger PMDC expiry cron endpoint
+        env:
+          CRON_SECRET: ${{ secrets.CRON_SECRET }}
+        run: |
+          set -euo pipefail
+
+          if [ -z "${CRON_SECRET}" ]; then
+            echo "Error: CRON_SECRET repository secret is not set."
+            exit 1
+          fi
+
+          RESPONSE_FILE="$(mktemp)"
+          trap 'rm -f "$RESPONSE_FILE"' EXIT
+
+          HTTP_STATUS="$(curl --silent --show-error \
+            --connect-timeout 15 \
+            --max-time 60 \
+            --request POST \
+            --output "$RESPONSE_FILE" \
+            --write-out "%{http_code}" \
+            -H "Authorization: Bearer ${CRON_SECRET}" \
+            "https://doctor-markaz.vercel.app/api/cron/pmdc-expiry")"
+
+          echo "HTTP status: ${HTTP_STATUS}"
+
+          if [ "${HTTP_STATUS}" -lt 200 ] || [ "${HTTP_STATUS}" -ge 300 ]; then
+            echo "Request failed with HTTP ${HTTP_STATUS}"
+            cat "$RESPONSE_FILE"
+            exit 1
+          fi
+
+          cat "$RESPONSE_FILE"
