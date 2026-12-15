@@ -37,21 +37,46 @@ const WEAK_JWT_SECRET_VALUES = new Set([
   "development-secret",
 ]);
 
+function normalizeEnvFlag(value) {
+  return typeof value === "string" ? value.trim().toLowerCase() : "";
+}
+
 function isProductionEnv() {
-  return process.env.NODE_ENV === "production";
+  return normalizeEnvFlag(process.env.NODE_ENV) === "production";
+}
+
+function isStagingEnv() {
+  return normalizeEnvFlag(process.env.NODE_ENV) === "staging";
 }
 
 function isVercelRuntime() {
-  return process.env.VERCEL === "1" || Boolean(process.env.VERCEL_ENV);
+  const vercel = normalizeEnvFlag(process.env.VERCEL);
+  const vercelEnv = normalizeEnvFlag(process.env.VERCEL_ENV);
+  const hasDeployedVercelEnv =
+    Boolean(vercelEnv) &&
+    vercelEnv !== "development" &&
+    vercelEnv !== "test" &&
+    vercelEnv !== "local";
+
+  return vercel === "1" || vercel === "true" || hasDeployedVercelEnv;
 }
 
 /**
- * Validate JWT_SECRET safety at startup. Throws a clear error in production
+ * Identify any deployed runtime (production, staging, or Vercel preview/production)
+ * while treating local development and automated NODE_ENV=test runs without
+ * explicit deployment markers as non-deployed.
+ */
+function isDeployedEnvironment() {
+  return isProductionEnv() || isStagingEnv() || isVercelRuntime();
+}
+
+/**
+ * Validate JWT_SECRET safety at startup. Throws a clear error in deployed environments
  * without logging or exposing the secret value.
  */
 function validateJwtSecretConfig({
   jwtSecret = process.env.JWT_SECRET,
-  isProd = isProductionEnv(),
+  isProd = isDeployedEnvironment(),
 } = {}) {
   if (!isProd) {
     return { ok: true };
@@ -103,7 +128,9 @@ module.exports = {
   PORT: process.env.PORT || 5000,
   isProduction: isProductionEnv(),
   isProductionEnv,
+  isStagingEnv,
   isVercelRuntime,
+  isDeployedEnvironment,
   validateJwtSecretConfig,
   validateProductionStartupConfig,
 };

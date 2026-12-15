@@ -1,6 +1,6 @@
 const crypto = require("crypto");
 const defaultDb = require("../config/db");
-const { isProductionEnv, isVercelRuntime } = require("../config/env");
+const { isDeployedEnvironment } = require("../config/env");
 const appointmentModel = require("../models/appointmentModel");
 const {
   notifyDoctorVideoPatientWaiting,
@@ -44,8 +44,8 @@ function isVideoFeatureEnabled() {
   if (raw !== undefined && String(raw).trim() !== "") {
     return String(raw).trim().toLowerCase() === "true";
   }
-  // Enable consistently for local development startup when unset; production/Vercel still requires explicit opt-in
-  return !isProductionEnv() && !isVercelRuntime();
+  // Enable consistently for local development startup when unset; deployed environments require explicit opt-in
+  return !isDeployedEnvironment();
 }
 
 function parsePositiveInt(raw, fallback) {

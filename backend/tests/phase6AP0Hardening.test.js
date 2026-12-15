@@ -54,7 +54,21 @@ function loadAppAgainstDisposablePool(disposablePool, envOverrides = {}) {
   process.env.DISABLE_SERVER_LISTEN = "true";
   process.env.JWT_SECRET =
     envOverrides.JWT_SECRET !== undefined ? envOverrides.JWT_SECRET : TEST_JWT_SECRET;
-  process.env.NODE_ENV = envOverrides.NODE_ENV || "test";
+  if (envOverrides.NODE_ENV === undefined) {
+    process.env.NODE_ENV = "test";
+  } else if (envOverrides.NODE_ENV === null) {
+    delete process.env.NODE_ENV;
+  } else {
+    process.env.NODE_ENV = envOverrides.NODE_ENV;
+  }
+  if (envOverrides.VERCEL !== undefined) {
+    if (envOverrides.VERCEL === null) delete process.env.VERCEL;
+    else process.env.VERCEL = envOverrides.VERCEL;
+  }
+  if (envOverrides.VERCEL_ENV !== undefined) {
+    if (envOverrides.VERCEL_ENV === null) delete process.env.VERCEL_ENV;
+    else process.env.VERCEL_ENV = envOverrides.VERCEL_ENV;
+  }
   process.env.VIDEO_CONSULTATION_ENABLED = "true";
   if (envOverrides.ALLOWED_ORIGINS !== undefined) {
     process.env.ALLOWED_ORIGINS = envOverrides.ALLOWED_ORIGINS;
@@ -547,35 +561,47 @@ test("Phase 6A P0 Hardening Suite on Disposable Local PostgreSQL", async (t) => 
   await t.test("5. Hardened CORS & JWT startup validation enforce production security strictly", async () => {
     const prevAllowedOrigins = process.env.ALLOWED_ORIGINS;
     const prevNodeEnv = process.env.NODE_ENV;
+    const prevVercel = process.env.VERCEL;
+    const prevVercelEnv = process.env.VERCEL_ENV;
     const prevJwtSecret = process.env.JWT_SECRET;
 
     try {
-      // A. Production startup fails clearly for missing or placeholder JWT_SECRET
-      assert.throws(
-        () =>
-          loadAppAgainstDisposablePool(testPool, {
-            NODE_ENV: "production",
-            JWT_SECRET: "",
-            ALLOWED_ORIGINS: "https://clinic-portal.example.pk",
-          }),
-        /JWT_SECRET environment variable is required in production/i
-      );
+      // A. Startup fails clearly for missing or placeholder JWT_SECRET across deployed markers
+      for (const deployedEnv of [
+        { NODE_ENV: "production", VERCEL: null, VERCEL_ENV: null },
+        { NODE_ENV: null, VERCEL: "1", VERCEL_ENV: null },
+        { NODE_ENV: "test", VERCEL: null, VERCEL_ENV: "preview" },
+        { NODE_ENV: "staging", VERCEL: null, VERCEL_ENV: null },
+      ]) {
+        assert.throws(
+          () =>
+            loadAppAgainstDisposablePool(testPool, {
+              ...deployedEnv,
+              JWT_SECRET: "",
+              ALLOWED_ORIGINS: "https://doctor-markaz-cz73.vercel.app",
+            }),
+          /JWT_SECRET environment variable is required in production/i
+        );
 
-      assert.throws(
-        () =>
-          loadAppAgainstDisposablePool(testPool, {
-            NODE_ENV: "production",
-            JWT_SECRET: "your_jwt_secret_here",
-            ALLOWED_ORIGINS: "https://clinic-portal.example.pk",
-          }),
-        /placeholder or weak default/i
-      );
+        assert.throws(
+          () =>
+            loadAppAgainstDisposablePool(testPool, {
+              ...deployedEnv,
+              JWT_SECRET: "your_jwt_secret_here",
+              ALLOWED_ORIGINS: "https://doctor-markaz-cz73.vercel.app",
+            }),
+          /placeholder or weak default/i
+        );
+      }
 
-      // B. Production CORS ignores wildcard/invalid entries and rejects localhost + unconfigured origins
+      // B. Production & Vercel CORS ignore wildcard/invalid entries and enforce preflight + GET checks
       const prodApp = loadAppAgainstDisposablePool(testPool, {
         NODE_ENV: "production",
+        VERCEL: null,
+        VERCEL_ENV: null,
         JWT_SECRET: TEST_JWT_SECRET,
-        ALLOWED_ORIGINS: "https://clinic-portal.example.pk/, *, javascript:alert(1), https://doctor-markaz.vercel.app",
+        ALLOWED_ORIGINS:
+          "https://doctor-markaz-cz73.vercel.app/, *, javascript:alert(1), https://clinic-portal.example.pk",
       });
       const prodServer = http.createServer(prodApp);
       await new Promise((resolve) => prodServer.listen(0, "127.0.0.1", resolve));
@@ -587,44 +613,152 @@ test("Phase 6A P0 Hardening Suite on Disposable Local PostgreSQL", async (t) => 
           headers: { Origin: "http://localhost:3000" },
         });
         assert.equal(localhost3000Res.headers.get("access-control-allow-origin"), null);
+        assert.equal(localhost3000Res.headers.get("access-control-allow-credentials"), null);
         assert.equal(prodApp.isOriginAllowed("http://localhost:3001"), false);
         assert.equal(prodApp.isOriginAllowed("*"), false);
+        assert.equal(prodApp.isOriginAllowed("null"), false);
+        assert.equal(prodApp.isOriginAllowed("not-a-valid-origin"), false);
+        assert.equal(prodApp.isOriginAllowed("https://doctor-markaz-cz73.vercel.app/admin"), false);
 
-        // Unconfigured Vercel preview subdomains MUST NOT receive ACAO
+        // Unconfigured Vercel preview subdomains MUST NOT receive ACAO or ACAC
         const rogueOriginRes = await fetch(`${prodUrl}/`, {
           headers: { Origin: "https://doctor-markaz-attacker-preview.vercel.app" },
         });
         assert.equal(rogueOriginRes.headers.get("access-control-allow-origin"), null);
+        assert.equal(rogueOriginRes.headers.get("access-control-allow-credentials"), null);
 
-        // Explicitly configured ALLOWED_ORIGINS domain IS allowed (normalized trailing slash + credentials preserved)
+        // Origin: null must be rejected without ACAO/ACAC
+        const nullOriginRes = await fetch(`${prodUrl}/`, {
+          headers: { Origin: "null" },
+        });
+        assert.equal(nullOriginRes.headers.get("access-control-allow-origin"), null);
+        assert.equal(nullOriginRes.headers.get("access-control-allow-credentials"), null);
+
+        // Missing Origin (curl/cron/server-to-server) continues working safely without wildcard ACAO
+        const noOriginRes = await fetch(`${prodUrl}/`);
+        assert.equal(noOriginRes.status, 200);
+        assert.equal(noOriginRes.headers.get("access-control-allow-origin"), null);
+
+        // Disallowed OPTIONS preflight receives NO ACAO/ACAC headers
+        const roguePreflight = await fetch(`${prodUrl}/api/doctors`, {
+          method: "OPTIONS",
+          headers: {
+            Origin: "https://doctor-markaz-attacker-preview.vercel.app",
+            "Access-Control-Request-Method": "GET",
+          },
+        });
+        assert.equal(roguePreflight.headers.get("access-control-allow-origin"), null);
+        assert.equal(roguePreflight.headers.get("access-control-allow-credentials"), null);
+
+        const localhostPreflight = await fetch(`${prodUrl}/api/doctors`, {
+          method: "OPTIONS",
+          headers: {
+            Origin: "http://localhost:3000",
+            "Access-Control-Request-Method": "GET",
+          },
+        });
+        assert.equal(localhostPreflight.headers.get("access-control-allow-origin"), null);
+        assert.equal(localhostPreflight.headers.get("access-control-allow-credentials"), null);
+
+        // Approved frontend origin receives exact ACAO + ACAC on GET and 204 on OPTIONS preflight
+        const officialRes = await fetch(`${prodUrl}/`, {
+          headers: { Origin: "https://doctor-markaz-cz73.vercel.app" },
+        });
+        assert.equal(
+          officialRes.headers.get("access-control-allow-origin"),
+          "https://doctor-markaz-cz73.vercel.app"
+        );
+        assert.equal(officialRes.headers.get("access-control-allow-credentials"), "true");
+
+        const officialPreflight = await fetch(`${prodUrl}/api/doctors`, {
+          method: "OPTIONS",
+          headers: {
+            Origin: "https://doctor-markaz-cz73.vercel.app",
+            "Access-Control-Request-Method": "GET",
+          },
+        });
+        assert.equal(officialPreflight.status, 204);
+        assert.equal(
+          officialPreflight.headers.get("access-control-allow-origin"),
+          "https://doctor-markaz-cz73.vercel.app"
+        );
+        assert.equal(officialPreflight.headers.get("access-control-allow-credentials"), "true");
+
         const explicitRes = await fetch(`${prodUrl}/`, {
           headers: { Origin: "https://clinic-portal.example.pk" },
         });
-        assert.equal(explicitRes.headers.get("access-control-allow-origin"), "https://clinic-portal.example.pk");
+        assert.equal(
+          explicitRes.headers.get("access-control-allow-origin"),
+          "https://clinic-portal.example.pk"
+        );
         assert.equal(explicitRes.headers.get("access-control-allow-credentials"), "true");
-
-        // Explicitly configured production frontend origin IS allowed
-        const officialRes = await fetch(`${prodUrl}/`, {
-          headers: { Origin: "https://doctor-markaz.vercel.app" },
-        });
-        assert.equal(officialRes.headers.get("access-control-allow-origin"), "https://doctor-markaz.vercel.app");
       } finally {
         await new Promise((resolve) => prodServer.close(resolve));
       }
 
-      // C. Missing/empty ALLOWED_ORIGINS in production stays closed without falling back to '*' or localhost
+      // C. VERCEL=1, VERCEL_ENV=preview, and NODE_ENV=staging enforce the same strict CORS & sv checks
+      for (const deployedFlags of [
+        { NODE_ENV: null, VERCEL: "1", VERCEL_ENV: null },
+        { NODE_ENV: "test", VERCEL: null, VERCEL_ENV: "preview" },
+        { NODE_ENV: "staging", VERCEL: null, VERCEL_ENV: null },
+      ]) {
+        const deployedApp = loadAppAgainstDisposablePool(testPool, {
+          ...deployedFlags,
+          JWT_SECRET: TEST_JWT_SECRET,
+          ALLOWED_ORIGINS: "https://doctor-markaz-cz73.vercel.app",
+        });
+        assert.equal(deployedApp.isOriginAllowed("https://doctor-markaz-cz73.vercel.app"), true);
+        assert.equal(
+          deployedApp.isOriginAllowed("https://doctor-markaz-attacker-preview.vercel.app"),
+          false
+        );
+        assert.equal(deployedApp.isOriginAllowed("http://localhost:3000"), false);
+
+        const missingSvToken = jwt.sign(
+          { id: 1, name: "Platform Admin", phone: "03000000001", role: "admin" },
+          TEST_JWT_SECRET,
+          { expiresIn: "1h" }
+        );
+        const deployedServer = http.createServer(deployedApp);
+        await new Promise((resolve) => deployedServer.listen(0, "127.0.0.1", resolve));
+        const deployedUrl = `http://127.0.0.1:${deployedServer.address().port}`;
+        try {
+          const svCheckRes = await apiJson(deployedUrl, "/api/admin/doctors", {
+            token: missingSvToken,
+          });
+          assert.equal(svCheckRes.status, 401);
+
+          const invalidSvToken = jwt.sign(
+            { id: 1, name: "Platform Admin", phone: "03000000001", role: "admin", sv: "000000000000000000000000" },
+            TEST_JWT_SECRET,
+            { expiresIn: "1h" }
+          );
+          const badSvRes = await apiJson(deployedUrl, "/api/admin/doctors", {
+            token: invalidSvToken,
+          });
+          assert.equal(badSvRes.status, 401);
+        } finally {
+          await new Promise((resolve) => deployedServer.close(resolve));
+        }
+      }
+
+      // D. Missing/empty ALLOWED_ORIGINS in production stays closed without falling back to '*' or localhost
       const emptyOriginProdApp = loadAppAgainstDisposablePool(testPool, {
         NODE_ENV: "production",
+        VERCEL: null,
+        VERCEL_ENV: null,
         JWT_SECRET: TEST_JWT_SECRET,
         ALLOWED_ORIGINS: "",
       });
       assert.equal(emptyOriginProdApp.isOriginAllowed("http://localhost:3000"), false);
-      assert.equal(emptyOriginProdApp.isOriginAllowed("https://doctor-markaz.vercel.app"), false);
+      assert.equal(emptyOriginProdApp.isOriginAllowed("https://doctor-markaz-cz73.vercel.app"), false);
       assert.equal(emptyOriginProdApp.isOriginAllowed("*"), false);
 
-      // D. Development mode keeps localhost:3000, localhost:3001, and 127.0.0.1 working
+      // E. Development mode keeps localhost:3000, localhost:3001, and 127.0.0.1 working
       const devApp = loadAppAgainstDisposablePool(testPool, {
         NODE_ENV: "development",
+        VERCEL: null,
+        VERCEL_ENV: null,
         JWT_SECRET: TEST_JWT_SECRET,
         ALLOWED_ORIGINS: "",
       });
@@ -637,6 +771,10 @@ test("Phase 6A P0 Hardening Suite on Disposable Local PostgreSQL", async (t) => 
       else process.env.ALLOWED_ORIGINS = prevAllowedOrigins;
       if (prevNodeEnv === undefined) delete process.env.NODE_ENV;
       else process.env.NODE_ENV = prevNodeEnv;
+      if (prevVercel === undefined) delete process.env.VERCEL;
+      else process.env.VERCEL = prevVercel;
+      if (prevVercelEnv === undefined) delete process.env.VERCEL_ENV;
+      else process.env.VERCEL_ENV = prevVercelEnv;
       if (prevJwtSecret === undefined) delete process.env.JWT_SECRET;
       else process.env.JWT_SECRET = prevJwtSecret;
     }

@@ -1,4 +1,4 @@
-const { isProductionEnv, isVercelRuntime } = require("./env");
+const { isDeployedEnvironment } = require("./env");
 
 function getRawDatabaseUrl() {
   const raw =
@@ -20,7 +20,7 @@ function isNeonConnectionString(rawUrl) {
 }
 
 function isProductionOrVercel() {
-  return isProductionEnv() || isVercelRuntime();
+  return isDeployedEnvironment();
 }
 
 function buildHostPoolConfig(hostRaw, useProductionMode) {

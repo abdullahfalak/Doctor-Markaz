@@ -1,3 +1,5 @@
+const { isDeployedEnvironment } = require("../config/env");
+
 /**
  * Standardized error classes and safe HTTP response helpers.
  */
@@ -18,7 +20,7 @@ function sendServerError(res, clientMessage, error) {
     success: false,
     message: clientMessage,
   };
-  if (process.env.NODE_ENV !== "production" && error?.message) {
+  if (!isDeployedEnvironment() && error?.message) {
     payload.error = error.message;
   }
   return res.status(500).json(payload);

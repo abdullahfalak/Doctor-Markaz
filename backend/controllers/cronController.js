@@ -1,4 +1,5 @@
 const db = require("../config/db");
+const { isDeployedEnvironment } = require("../config/env");
 const specializationModel = require("../models/specializationModel");
 const areaModel = require("../models/areaModel");
 const { generateDueAppointmentReminders } = require("../services/notificationService");
@@ -69,7 +70,7 @@ async function readinessCheck(req, res) {
 }
 
 async function dbTest(req, res, next) {
-  if (process.env.NODE_ENV === "production") {
+  if (isDeployedEnvironment()) {
     return res.status(404).json({
       success: false,
       message: "Not found",

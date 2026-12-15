@@ -2,11 +2,11 @@ const express = require("express");
 const cors = require("cors");
 const helmet = require("helmet");
 
-const { isProductionEnv, validateProductionStartupConfig } = require("./config/env");
+const { isDeployedEnvironment, validateProductionStartupConfig } = require("./config/env");
 
 validateProductionStartupConfig();
 
-const isProduction = isProductionEnv();
+const isDeployed = isDeployedEnvironment();
 const { UPLOAD_DIR } = require("./config/cloudinary");
 const { authLimiter, generalLimiter } = require("./middleware/rateLimitMiddleware");
 const { notFoundHandler, errorHandler } = require("./middleware/errorMiddleware");
@@ -25,6 +25,7 @@ const adminRoutes = require("./routes/adminRoutes");
 const uploadRoutes = require("./routes/uploadRoutes");
 
 const app = express();
+app.disable("x-powered-by");
 
 // Trust single reverse proxy hop (Vercel / Render) for accurate client IP in express-rate-limit
 app.set("trust proxy", 1);
@@ -39,7 +40,7 @@ app.use(
   })
 );
 
-if (!isProduction) {
+if (!isDeployed) {
   app.use("/uploads", express.static(UPLOAD_DIR));
 }
 
@@ -93,7 +94,7 @@ function buildAllowedOrigins(rawEnvOrigins, { isProd }) {
 
   if (isProd && resolved.length === 0) {
     console.warn(
-      "[CORS] ALLOWED_ORIGINS is missing or has no valid origins in production; browser cross-origin requests will be rejected."
+      "[CORS] ALLOWED_ORIGINS is missing or has no valid origins in deployed environment; browser cross-origin requests will be rejected."
     );
   }
 
@@ -101,7 +102,7 @@ function buildAllowedOrigins(rawEnvOrigins, { isProd }) {
 }
 
 const allowedOrigins = buildAllowedOrigins(process.env.ALLOWED_ORIGINS, {
-  isProd: isProduction,
+  isProd: isDeployed,
 });
 
 function isOriginAllowed(origin) {
@@ -109,13 +110,17 @@ function isOriginAllowed(origin) {
     return true;
   }
   const normalized = normalizeOrigin(origin);
-  if (!normalized || normalized === "*") {
+  if (!normalized || normalized === "*" || normalized.toLowerCase() === "null") {
     return false;
   }
-  if (allowedOrigins.includes(normalized)) {
+  const canonical = parseExplicitAllowedOrigin(normalized);
+  if (!canonical) {
+    return false;
+  }
+  if (allowedOrigins.includes(canonical)) {
     return true;
   }
-  if (!isProduction && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(normalized)) {
+  if (!isDeployed && /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(canonical)) {
     return true;
   }
   return false;

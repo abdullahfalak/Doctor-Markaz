@@ -49,6 +49,9 @@ test("Phase 6J Liveness, Readiness, Cron Shutdown Guard & Graceful Shutdown", as
     DISABLE_SERVER_LISTEN: process.env.DISABLE_SERVER_LISTEN,
     JWT_SECRET: process.env.JWT_SECRET,
     NODE_ENV: process.env.NODE_ENV,
+    VERCEL: process.env.VERCEL,
+    VERCEL_ENV: process.env.VERCEL_ENV,
+    ALLOWED_ORIGINS: process.env.ALLOWED_ORIGINS,
     CRON_SECRET: process.env.CRON_SECRET,
   };
 
@@ -66,6 +69,9 @@ test("Phase 6J Liveness, Readiness, Cron Shutdown Guard & Graceful Shutdown", as
           return new Promise(() => {});
         }
         return { rows: [{ ok: 1 }] };
+      }
+      if (String(sql).includes("current_database")) {
+        return { rows: [{ now: "2026-12-15T00:00:00.000Z", db: "doctor_markaz_test" }] };
       }
       return { rows: [] };
     },
@@ -239,5 +245,130 @@ test("Phase 6J Liveness, Readiness, Cron Shutdown Guard & Graceful Shutdown", as
       assert.equal(content.includes("secrets.CRON_SECRET"), true, `${name} must use CRON_SECRET secret`);
       assert.equal(content.includes(expectedPath), true, `${name} must preserve ${expectedPath}`);
     }
+  });
+
+  await t.test("6. Phase 6Q: isDeployedEnvironment blocks /api/db-test and masks internal errors across all deployed runtimes", async () => {
+    const envHelper = require("../config/env");
+    const { sendServerError } = require("../utils/responseUtils");
+
+    const checkEnv = (overrides, expected) => {
+      const snap = {
+        NODE_ENV: process.env.NODE_ENV,
+        VERCEL: process.env.VERCEL,
+        VERCEL_ENV: process.env.VERCEL_ENV,
+      };
+      try {
+        for (const k of ["NODE_ENV", "VERCEL", "VERCEL_ENV"]) {
+          if (overrides[k] === undefined) delete process.env[k];
+          else process.env[k] = overrides[k];
+        }
+        assert.equal(envHelper.isDeployedEnvironment(), expected);
+      } finally {
+        for (const [k, v] of Object.entries(snap)) {
+          if (v === undefined) delete process.env[k];
+          else process.env[k] = v;
+        }
+      }
+    };
+
+    checkEnv({ NODE_ENV: "development", VERCEL: undefined, VERCEL_ENV: undefined }, false);
+    checkEnv({ NODE_ENV: "test", VERCEL: undefined, VERCEL_ENV: undefined }, false);
+    checkEnv({ NODE_ENV: "development", VERCEL: undefined, VERCEL_ENV: "development" }, false);
+    checkEnv({ NODE_ENV: "production", VERCEL: undefined, VERCEL_ENV: undefined }, true);
+    checkEnv({ NODE_ENV: undefined, VERCEL: "1", VERCEL_ENV: undefined }, true);
+    checkEnv({ NODE_ENV: "test", VERCEL: undefined, VERCEL_ENV: "preview" }, true);
+    checkEnv({ NODE_ENV: undefined, VERCEL: undefined, VERCEL_ENV: "production" }, true);
+    checkEnv({ NODE_ENV: "staging", VERCEL: undefined, VERCEL_ENV: undefined }, true);
+
+    const deployedModes = [
+      { label: "NODE_ENV=production", NODE_ENV: "production", VERCEL: undefined, VERCEL_ENV: undefined },
+      { label: "VERCEL=1 unset NODE_ENV", NODE_ENV: undefined, VERCEL: "1", VERCEL_ENV: undefined },
+      { label: "VERCEL_ENV=preview", NODE_ENV: "test", VERCEL: undefined, VERCEL_ENV: "preview" },
+      { label: "VERCEL_ENV=production", NODE_ENV: "test", VERCEL: undefined, VERCEL_ENV: "production" },
+      { label: "NODE_ENV=staging", NODE_ENV: "staging", VERCEL: undefined, VERCEL_ENV: undefined },
+    ];
+
+    const origConsoleError = console.error;
+    console.error = () => {};
+    try {
+      for (const mode of deployedModes) {
+        if (mode.NODE_ENV === undefined) delete process.env.NODE_ENV;
+        else process.env.NODE_ENV = mode.NODE_ENV;
+        if (mode.VERCEL === undefined) delete process.env.VERCEL;
+        else process.env.VERCEL = mode.VERCEL;
+        if (mode.VERCEL_ENV === undefined) delete process.env.VERCEL_ENV;
+        else process.env.VERCEL_ENV = mode.VERCEL_ENV;
+
+        const res = await fetch(`${baseUrl}/api/db-test`);
+        assert.equal(res.status, 404, `${mode.label} must return 404 on /api/db-test`);
+        const body = await res.json();
+        assert.equal(body.database, undefined);
+        assert.equal(body.dbUser, undefined);
+        assert.equal(body.configSource, undefined);
+        assert.equal(body.error, undefined);
+
+        let sentStatus = null;
+        let sentPayload = null;
+        const fakeRes = {
+          status(code) {
+            sentStatus = code;
+            return this;
+          },
+          json(payload) {
+            sentPayload = payload;
+            return payload;
+          },
+        };
+        sendServerError(
+          fakeRes,
+          "Request failed.",
+          new Error("postgres://neondb_owner:secret@host/neondb")
+        );
+        assert.equal(sentStatus, 500);
+        assert.deepEqual(sentPayload, { success: false, message: "Request failed." });
+      }
+    } finally {
+      console.error = origConsoleError;
+      delete process.env.VERCEL;
+      delete process.env.VERCEL_ENV;
+      process.env.NODE_ENV = "test";
+    }
+
+    for (const localNodeEnv of ["development", "test"]) {
+      process.env.NODE_ENV = localNodeEnv;
+      delete process.env.VERCEL;
+      delete process.env.VERCEL_ENV;
+      const localRes = await fetch(`${baseUrl}/api/db-test`);
+      assert.equal(localRes.status, 200);
+      const localJson = await localRes.json();
+      assert.equal(localJson.success, true);
+      assert.equal(localJson.dbUser, undefined);
+    }
+    process.env.NODE_ENV = "test";
+  });
+
+  await t.test("7. Phase 6Q: Backend Helmet/explicit header hardening & frontend next.config.ts security headers", async () => {
+    const res = await fetch(`${baseUrl}/api/health`);
+    assert.equal(res.status, 200);
+    assert.equal(res.headers.get("x-powered-by"), null);
+    assert.equal(res.headers.get("x-content-type-options"), "nosniff");
+    assert.equal(res.headers.get("referrer-policy"), "no-referrer");
+    assert.equal(res.headers.get("cross-origin-resource-policy"), "cross-origin");
+    assert.equal(res.headers.get("cross-origin-opener-policy"), "same-origin-allow-popups");
+    assert.equal(res.headers.get("content-security-policy"), null);
+
+    const nextConfigPath = path.resolve(__dirname, "..", "..", "frontend", "next.config.ts");
+    const nextConfigContent = fs.readFileSync(nextConfigPath, "utf8");
+    assert.equal(nextConfigContent.includes("X-Content-Type-Options"), true);
+    assert.equal(nextConfigContent.includes("nosniff"), true);
+    assert.equal(nextConfigContent.includes("X-Frame-Options"), true);
+    assert.equal(nextConfigContent.includes("SAMEORIGIN"), true);
+    assert.equal(nextConfigContent.includes("Referrer-Policy"), true);
+    assert.equal(nextConfigContent.includes("strict-origin-when-cross-origin"), true);
+    assert.equal(
+      nextConfigContent.includes("camera=(self), microphone=(self), fullscreen=(self), display-capture=(self)"),
+      true
+    );
+    assert.equal(nextConfigContent.includes("meet.jit.si"), false);
   });
 });

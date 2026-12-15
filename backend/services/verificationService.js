@@ -1,5 +1,5 @@
 const defaultDb = require("../config/db");
-const { isProduction } = require("../config/env");
+const { isDeployedEnvironment } = require("../config/env");
 const { cloudinary, hasCloudinary } = require("../config/cloudinary");
 const userModel = require("../models/userModel");
 const specializationModel = require("../models/specializationModel");
@@ -658,7 +658,7 @@ async function uploadDoctorVerificationDocument({ userId, docType, file, clientI
     file,
     validatedFile,
     doctorId: doctor.id,
-    isProduction,
+    isProduction: isDeployedEnvironment(),
     hasCloudinary,
     cloudinary,
   });

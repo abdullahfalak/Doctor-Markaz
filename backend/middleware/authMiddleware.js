@@ -1,4 +1,5 @@
 const crypto = require("crypto");
+const { isDeployedEnvironment } = require("../config/env");
 const { computeSessionVersion, verifyAuthToken } = require("../utils/jwtUtils");
 const userModel = require("../models/userModel");
 
@@ -58,7 +59,7 @@ async function verifyActiveSession(decoded) {
     }
   } else if (
     expectedSv &&
-    (process.env.NODE_ENV === "production" || process.env.REQUIRE_SESSION_FINGERPRINT === "true")
+    (isDeployedEnvironment() || process.env.REQUIRE_SESSION_FINGERPRINT === "true")
   ) {
     return {
       ok: false,

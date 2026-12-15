@@ -1,5 +1,5 @@
 const multer = require("multer");
-const { isProduction } = require("../config/env");
+const { isDeployedEnvironment } = require("../config/env");
 const { hasCloudinary } = require("../config/cloudinary");
 const { MAX_PROFILE_IMAGE_BYTES } = require("../utils/validationUtils");
 const { MAX_VERIFICATION_FILE_BYTES } = require("../services/privateStorage");
@@ -21,7 +21,7 @@ const verificationDocUpload = multer({
 });
 
 function guardCloudinaryConfigured(req, res, next) {
-  if (isProduction && !hasCloudinary) {
+  if (isDeployedEnvironment() && !hasCloudinary) {
     return res.status(503).json({
       success: false,
       message: "Image uploads are temporarily disabled in this production deployment.",
