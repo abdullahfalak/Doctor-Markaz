@@ -5,6 +5,8 @@ const cronController = require("../controllers/cronController");
 const router = express.Router();
 
 router.get("/", cronController.healthCheck);
+router.get("/api/health", cronController.livenessCheck);
+router.get("/api/ready", cronController.readinessCheck);
 router.get("/api/db-test", cronController.dbTest);
 
 router.get("/api/public/specializations", cronController.listPublicSpecializations);

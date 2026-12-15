@@ -2,6 +2,7 @@ const test = require("node:test");
 const assert = require("node:assert/strict");
 
 const { buildPoolConfig, isNeonConnectionString } = require("../config/db");
+const { validateJwtSecretConfig } = require("../config/env");
 
 const ENV_KEYS = [
   "NODE_ENV",
@@ -173,4 +174,41 @@ test("Production and Vercel runtimes prioritize DATABASE_URL with SSL over DB_HO
   assert.equal(vercelPreviewSelected.configSource, "DATABASE_URL");
   assert.equal(vercelPreviewSelected.poolConfig.connectionString, fakeProdUrl);
   assert.deepEqual(vercelPreviewSelected.poolConfig.ssl, { rejectUnauthorized: false });
+});
+
+test("validateJwtSecretConfig rejects missing, placeholder, and weak secrets in production without leaking values", () => {
+  assert.throws(
+    () => validateJwtSecretConfig({ jwtSecret: "", isProd: true }),
+    /JWT_SECRET environment variable is required in production/i
+  );
+
+  const placeholderValue = "your_jwt_secret_here";
+  assert.throws(
+    () => validateJwtSecretConfig({ jwtSecret: placeholderValue, isProd: true }),
+    (err) => {
+      assert.match(err.message, /placeholder or weak default/i);
+      assert.equal(err.message.includes(placeholderValue), false);
+      return true;
+    }
+  );
+
+  const shortSecret = "short-secret-123";
+  assert.throws(
+    () => validateJwtSecretConfig({ jwtSecret: shortSecret, isProd: true }),
+    (err) => {
+      assert.match(err.message, /at least 32 characters/i);
+      assert.equal(err.message.includes(shortSecret), false);
+      return true;
+    }
+  );
+
+  const strongSecret = "prod-strong-random-signing-key-9f3a8c7e1b2d4a6f";
+  assert.deepEqual(validateJwtSecretConfig({ jwtSecret: strongSecret, isProd: true }), {
+    ok: true,
+  });
+
+  // Development mode does not break local startup
+  assert.deepEqual(validateJwtSecretConfig({ jwtSecret: "", isProd: false }), {
+    ok: true,
+  });
 });

@@ -197,6 +197,19 @@ test("Phase 6E Peshawar-Only Area & Doctor Search Filtering Suite on Disposable 
       guest_phone VARCHAR(50),
       created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
     );
+    CREATE TABLE doctor_daily_queues (
+      id SERIAL PRIMARY KEY,
+      doctor_id INTEGER NOT NULL REFERENCES doctors(id) ON DELETE CASCADE,
+      queue_date DATE NOT NULL,
+      is_clinic_open BOOLEAN DEFAULT FALSE,
+      current_serving_token VARCHAR(50),
+      current_appointment_id INTEGER REFERENCES appointments(id) ON DELETE SET NULL,
+      started_at TIMESTAMP,
+      ended_at TIMESTAMP,
+      created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE (doctor_id, queue_date)
+    );
   `);
 
   const readSql = (name) => fs.readFileSync(path.join(__dirname, "..", "migrations", name), "utf8");
@@ -294,7 +307,45 @@ test("Phase 6E Peshawar-Only Area & Doctor Search Filtering Suite on Disposable 
     assert.equal(altNames.includes("Dr. Outside District"), false);
   });
 
-  await t.test("4. GET /api/admin/areas preserves all database rows for administrator inspection", async () => {
+  await t.test("4. Direct public profile lookup rejects non-Peshawar doctors while allowing Peshawar doctors", async () => {
+    const peshawarProfile = await apiJson(baseUrl, "/api/doctors/1");
+    assert.equal(peshawarProfile.status, 200);
+    assert.equal(peshawarProfile.data.doctor.name, "Dr. Peshawar Main");
+
+    const hayatabadProfile = await apiJson(baseUrl, "/api/doctors/2");
+    assert.equal(hayatabadProfile.status, 200);
+    assert.equal(hayatabadProfile.data.doctor.area, "Hayatabad");
+
+    const hayatabadAvail = await apiJson(baseUrl, "/api/doctors/2/availability");
+    assert.equal(hayatabadAvail.status, 200);
+
+    const hayatabadQueue = await apiJson(baseUrl, "/api/doctors/2/live-queue");
+    assert.equal(hayatabadQueue.status, 200);
+
+    // Doctor 3 is approved in DB but assigned to legacy non-Peshawar area (Charsadda)
+    const outsideProfile = await apiJson(baseUrl, "/api/doctors/3");
+    assert.equal(outsideProfile.status, 404);
+    assert.equal(outsideProfile.data.success, false);
+
+    const outsideAvail = await apiJson(baseUrl, "/api/doctors/3/availability");
+    assert.equal(outsideAvail.status, 404);
+
+    const outsideQueue = await apiJson(baseUrl, "/api/doctors/3/live-queue");
+    assert.equal(outsideQueue.status, 404);
+
+    const futureDateRes = await testPool.query(
+      `SELECT TO_CHAR((CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Karachi')::date + 2, 'YYYY-MM-DD') AS d`
+    );
+    const futureDate = futureDateRes.rows[0].d;
+
+    const outsideSlots = await apiJson(baseUrl, `/api/doctors/3/booked-slots?date=${futureDate}`);
+    assert.equal(outsideSlots.status, 404);
+
+    const outsideAlts = await apiJson(baseUrl, `/api/doctors/3/alternatives?date=${futureDate}`);
+    assert.equal(outsideAlts.status, 404);
+  });
+
+  await t.test("5. GET /api/admin/areas and /api/admin/doctors preserve all legacy records for administrator inspection", async () => {
     const adminLogin = await apiJson(baseUrl, "/api/auth/login", {
       method: "POST",
       body: { phone: "03000000001", password: "Pass12345!" },
@@ -306,5 +357,14 @@ test("Phase 6E Peshawar-Only Area & Doctor Search Filtering Suite on Disposable 
     });
     assert.equal(adminAreas.status, 200);
     assert.equal(adminAreas.data.areas.length, 8);
+
+    const adminDoctors = await apiJson(baseUrl, "/api/admin/doctors", {
+      token: adminLogin.data.token,
+    });
+    assert.equal(adminDoctors.status, 200);
+    assert.equal(
+      adminDoctors.data.doctors.some((d) => d.name === "Dr. Outside District"),
+      true
+    );
   });
 });

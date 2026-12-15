@@ -134,8 +134,9 @@ ${includeLive ? PUBLIC_DOCTOR_LIVE_JOINS : PUBLIC_DOCTOR_BASE_JOINS}
       WHERE doctors.id = $1
         AND doctors.is_verified = TRUE
         AND COALESCE(doctors.verification_status, 'approved') = 'approved'
+        AND (areas.name IS NULL OR LOWER(TRIM(areas.name)) <> ALL($2::text[]))
     `,
-    [doctorId],
+    [doctorId, LEGACY_NON_PESHAWAR_AREAS],
     db
   );
   return rows[0] || null;
@@ -189,11 +190,14 @@ async function listBatchBookedWindowPkt(doctorIds, daysAhead = 7, db = defaultDb
 
 async function isPublicApprovedById(doctorId, db = defaultDb) {
   const res = await db.query(
-    `SELECT id FROM doctors
-     WHERE id = $1
-       AND is_verified = TRUE
-       AND COALESCE(verification_status, 'approved') = 'approved'`,
-    [doctorId]
+    `SELECT doctors.id
+     FROM doctors
+     LEFT JOIN areas ON doctors.area_id = areas.id
+     WHERE doctors.id = $1
+       AND doctors.is_verified = TRUE
+       AND COALESCE(doctors.verification_status, 'approved') = 'approved'
+       AND (areas.name IS NULL OR LOWER(TRIM(areas.name)) <> ALL($2::text[]))`,
+    [doctorId, LEGACY_NON_PESHAWAR_AREAS]
   );
   return res.rows.length > 0;
 }
@@ -201,27 +205,31 @@ async function isPublicApprovedById(doctorId, db = defaultDb) {
 async function findPublicQueueConfigById(doctorId, db = defaultDb) {
   try {
     const res = await db.query(
-      `SELECT id,
-              COALESCE(accepting_appointments, TRUE) AS accepting_appointments,
-              COALESCE(avg_consultation_minutes, 15)::integer AS avg_consultation_minutes
+      `SELECT doctors.id,
+              COALESCE(doctors.accepting_appointments, TRUE) AS accepting_appointments,
+              COALESCE(doctors.avg_consultation_minutes, 15)::integer AS avg_consultation_minutes
        FROM doctors
-       WHERE id = $1
-         AND is_verified = TRUE
-         AND COALESCE(verification_status, 'approved') = 'approved'`,
-      [doctorId]
+       LEFT JOIN areas ON doctors.area_id = areas.id
+       WHERE doctors.id = $1
+         AND doctors.is_verified = TRUE
+         AND COALESCE(doctors.verification_status, 'approved') = 'approved'
+         AND (areas.name IS NULL OR LOWER(TRIM(areas.name)) <> ALL($2::text[]))`,
+      [doctorId, LEGACY_NON_PESHAWAR_AREAS]
     );
     return res.rows[0] || null;
   } catch (error) {
     if (error && error.code === "42703") {
       const fallbackRes = await db.query(
-        `SELECT id,
+        `SELECT doctors.id,
                 TRUE AS accepting_appointments,
                 15 AS avg_consultation_minutes
          FROM doctors
-         WHERE id = $1
-           AND is_verified = TRUE
-           AND COALESCE(verification_status, 'approved') = 'approved'`,
-        [doctorId]
+         LEFT JOIN areas ON doctors.area_id = areas.id
+         WHERE doctors.id = $1
+           AND doctors.is_verified = TRUE
+           AND COALESCE(doctors.verification_status, 'approved') = 'approved'
+           AND (areas.name IS NULL OR LOWER(TRIM(areas.name)) <> ALL($2::text[]))`,
+        [doctorId, LEGACY_NON_PESHAWAR_AREAS]
       );
       return fallbackRes.rows[0] || null;
     }
@@ -369,8 +377,9 @@ async function findWithAreaForAlternatives(doctorId, db = defaultDb) {
      JOIN users u ON d.user_id = u.id
      LEFT JOIN specializations s ON d.specialization_id = s.id
      LEFT JOIN areas a ON d.area_id = a.id
-     WHERE d.id = $1`,
-    [doctorId]
+     WHERE d.id = $1
+       AND (a.name IS NULL OR LOWER(TRIM(a.name)) <> ALL($2::text[]))`,
+    [doctorId, LEGACY_NON_PESHAWAR_AREAS]
   );
   return res.rows[0] || null;
 }

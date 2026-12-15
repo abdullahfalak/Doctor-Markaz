@@ -2,7 +2,11 @@ const express = require("express");
 const cors = require("cors");
 const helmet = require("helmet");
 
-const { isProduction } = require("./config/env");
+const { isProductionEnv, validateProductionStartupConfig } = require("./config/env");
+
+validateProductionStartupConfig();
+
+const isProduction = isProductionEnv();
 const { UPLOAD_DIR } = require("./config/cloudinary");
 const { authLimiter, generalLimiter } = require("./middleware/rateLimitMiddleware");
 const { notFoundHandler, errorHandler } = require("./middleware/errorMiddleware");
@@ -39,30 +43,75 @@ if (!isProduction) {
   app.use("/uploads", express.static(UPLOAD_DIR));
 }
 
-const defaultAllowedOrigins = [
+const DEV_DEFAULT_ALLOWED_ORIGINS = [
   "http://localhost:3000",
   "http://localhost:3001",
-  "https://doctor-markaz-cz73.vercel.app",
-  "https://doctor-markaz.vercel.app",
 ];
 
 function normalizeOrigin(value) {
   return String(value || "").trim().replace(/\/+$/, "");
 }
 
-const envAllowedOrigins = process.env.ALLOWED_ORIGINS
-  ? process.env.ALLOWED_ORIGINS.split(",").map(normalizeOrigin).filter(Boolean)
-  : [];
+function parseExplicitAllowedOrigin(rawEntry) {
+  const trimmed = normalizeOrigin(rawEntry);
+  if (!trimmed || trimmed === "*" || trimmed.includes("*")) {
+    return null;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return null;
+    }
+    if (parsed.origin === "null" || parsed.pathname !== "/" || parsed.search || parsed.hash) {
+      return null;
+    }
+    return parsed.origin;
+  } catch {
+    return null;
+  }
+}
 
-const allowedOrigins = Array.from(
-  new Set([...defaultAllowedOrigins.map(normalizeOrigin), ...envAllowedOrigins])
-);
+function buildAllowedOrigins(rawEnvOrigins, { isProd }) {
+  const validEnvOrigins = [];
+  if (typeof rawEnvOrigins === "string" && rawEnvOrigins.trim() !== "") {
+    for (const part of rawEnvOrigins.split(",")) {
+      const candidate = part.trim();
+      if (!candidate) continue;
+      const valid = parseExplicitAllowedOrigin(candidate);
+      if (valid) {
+        validEnvOrigins.push(valid);
+      } else {
+        console.warn(`[CORS] Ignoring invalid ALLOWED_ORIGINS entry: "${candidate}"`);
+      }
+    }
+  }
+
+  const baseOrigins = isProd ? [] : DEV_DEFAULT_ALLOWED_ORIGINS;
+  const resolved = Array.from(
+    new Set([...baseOrigins.map(normalizeOrigin), ...validEnvOrigins])
+  );
+
+  if (isProd && resolved.length === 0) {
+    console.warn(
+      "[CORS] ALLOWED_ORIGINS is missing or has no valid origins in production; browser cross-origin requests will be rejected."
+    );
+  }
+
+  return resolved;
+}
+
+const allowedOrigins = buildAllowedOrigins(process.env.ALLOWED_ORIGINS, {
+  isProd: isProduction,
+});
 
 function isOriginAllowed(origin) {
   if (!origin) {
     return true;
   }
   const normalized = normalizeOrigin(origin);
+  if (!normalized || normalized === "*") {
+    return false;
+  }
   if (allowedOrigins.includes(normalized)) {
     return true;
   }

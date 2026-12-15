@@ -316,6 +316,16 @@ function LoginForm() {
             <span>Secure 256-Bit Encrypted Healthcare Session</span>
           </div>
 
+          <div className="flex items-center justify-center gap-4 text-xs text-slate-500">
+            <Link href="/privacy" className="hover:text-[#0F766E] hover:underline underline-offset-4 transition">
+              Privacy Policy
+            </Link>
+            <span aria-hidden="true" className="text-slate-300">•</span>
+            <Link href="/terms" className="hover:text-[#0F766E] hover:underline underline-offset-4 transition">
+              Terms &amp; Conditions
+            </Link>
+          </div>
+
           <div>
             <Link
               href="/"

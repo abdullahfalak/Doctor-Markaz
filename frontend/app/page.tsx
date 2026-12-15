@@ -1389,14 +1389,23 @@ export default function HomePage() {
 
           </div>
 
-          {/* Bottom Copyright & Jurisdiction */}
-          <div className="mt-8 sm:mt-12 pt-6 sm:pt-8 border-t border-slate-800/80 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-500 text-center sm:text-left">
-            <p>
+          {/* Bottom Copyright, Legal Links & Jurisdiction */}
+          <div className="mt-8 sm:mt-12 pt-6 sm:pt-8 border-t border-slate-800/80 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs text-slate-400 text-center sm:text-left">
+            <p className="text-slate-500">
               © 2026 Doctor Markaz. Peshawar, Pakistan. All rights reserved.
             </p>
-            <p>
-              Dedicated to clinical excellence, patient privacy, and PMDC compliance.
-            </p>
+            <div className="flex flex-wrap items-center justify-center gap-4">
+              <Link href="/privacy" className="hover:text-white underline-offset-4 hover:underline transition">
+                Privacy Policy
+              </Link>
+              <Link href="/terms" className="hover:text-white underline-offset-4 hover:underline transition">
+                Terms &amp; Conditions
+              </Link>
+              <span className="hidden md:inline text-slate-600">•</span>
+              <span className="text-slate-500">
+                Peshawar Outpatient Registry • PMDC Verification
+              </span>
+            </div>
           </div>
 
         </div>

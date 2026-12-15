@@ -19,14 +19,34 @@ jobs:
     steps:
       - name: Trigger appointment reminders cron endpoint
         env:
+          BACKEND_BASE_URL: ${{ secrets.BACKEND_BASE_URL }}
           CRON_SECRET: ${{ secrets.CRON_SECRET }}
         run: |
           set -euo pipefail
+
+          if [ -z "${BACKEND_BASE_URL}" ]; then
+            echo "Error: BACKEND_BASE_URL repository secret is not set."
+            exit 1
+          fi
 
           if [ -z "${CRON_SECRET}" ]; then
             echo "Error: CRON_SECRET repository secret is not set."
             exit 1
           fi
+
+          BASE_URL="${BACKEND_BASE_URL}"
+          while [ "${BASE_URL%/}" != "${BASE_URL}" ]; do
+            BASE_URL="${BASE_URL%/}"
+          done
+          case "${BASE_URL}" in
+            https://*|http://*) ;;
+            *)
+              echo "Error: BACKEND_BASE_URL must start with http:// or https://."
+              exit 1
+              ;;
+          esac
+
+          TARGET_URL="${BASE_URL}/api/cron/appointment-reminders"
 
           RESPONSE_FILE="$(mktemp)"
           trap 'rm -f "$RESPONSE_FILE"' EXIT
@@ -37,7 +57,7 @@ jobs:
             --output "$RESPONSE_FILE" \
             --write-out "%{http_code}" \
             -H "Authorization: Bearer ${CRON_SECRET}" \
-            "https://doctor-markaz.vercel.app/api/cron/appointment-reminders")"
+            "${TARGET_URL}")"
 
           echo "HTTP status: ${HTTP_STATUS}"
 

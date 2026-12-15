@@ -4,11 +4,68 @@ const areaModel = require("../models/areaModel");
 const { generateDueAppointmentReminders } = require("../services/notificationService");
 const { processPmdcExpirySweep } = require("../services/verificationService");
 
+const READINESS_TIMEOUT_MS = 2500;
+
 function healthCheck(req, res) {
   return res.json({
     success: true,
     message: "Doctor Markaz Backend is running!",
   });
+}
+
+function livenessCheck(req, res) {
+  return res.status(200).json({
+    success: true,
+    status: "ok",
+    service: "doctor-markaz-backend",
+    uptime_seconds: Math.floor(process.uptime()),
+  });
+}
+
+async function readinessCheck(req, res) {
+  if (req.app?.locals?.isShuttingDown === true) {
+    return res.status(503).json({
+      success: false,
+      status: "not_ready",
+      ready: false,
+      database: "unavailable",
+      message: "Service is shutting down.",
+    });
+  }
+
+  let timeoutId = null;
+  try {
+    const queryPromise = Promise.resolve(db.query("SELECT 1 AS ok"));
+    // Prevent late unhandled rejection if the driver rejects after readiness timeout triggers.
+    queryPromise.catch(() => {});
+    const timeoutPromise = new Promise((_, reject) => {
+      timeoutId = setTimeout(() => {
+        reject(new Error("Readiness database check timed out"));
+      }, READINESS_TIMEOUT_MS);
+    });
+
+    await Promise.race([queryPromise, timeoutPromise]);
+
+    return res.status(200).json({
+      success: true,
+      status: "ready",
+      ready: true,
+      database: "connected",
+    });
+  } catch (error) {
+    console.error("Readiness check failed:", error?.message || error);
+    return res.status(503).json({
+      success: false,
+      status: "not_ready",
+      ready: false,
+      database: "unavailable",
+      message: "Service is temporarily unavailable.",
+    });
+  } finally {
+    if (timeoutId) {
+      clearTimeout(timeoutId);
+    }
+  }
 }
 
 async function dbTest(req, res, next) {
@@ -59,6 +116,13 @@ async function listPublicAreas(req, res, next) {
 }
 
 async function runAppointmentReminders(req, res, next) {
+  if (req.app?.locals?.isShuttingDown === true) {
+    return res.status(503).json({
+      success: false,
+      message: "Server is shutting down; new scheduled jobs are paused.",
+    });
+  }
+
   try {
     const createdReminders = await generateDueAppointmentReminders(db);
     return res.json({
@@ -73,6 +137,13 @@ async function runAppointmentReminders(req, res, next) {
 }
 
 async function runPmdcExpiry(req, res, next) {
+  if (req.app?.locals?.isShuttingDown === true) {
+    return res.status(503).json({
+      success: false,
+      message: "Server is shutting down; new scheduled jobs are paused.",
+    });
+  }
+
   try {
     const summary = await processPmdcExpirySweep(db);
     return res.json({
@@ -86,6 +157,8 @@ async function runPmdcExpiry(req, res, next) {
 
 module.exports = {
   healthCheck,
+  livenessCheck,
+  readinessCheck,
   dbTest,
   listPublicSpecializations,
   listPublicAreas,
