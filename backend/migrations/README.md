@@ -7,12 +7,12 @@
 
 ## 1. Current Migration Inventory (`backend/migrations/`)
 
-There is **1** baseline bootstrap script plus **7** incremental SQL migrations in `backend/migrations/`:
+There is **1** baseline bootstrap script plus **9** incremental SQL migrations in `backend/migrations/`:
 
 **Baseline Bootstrap (Fresh Empty DB Only):**
 - `000_baseline_schema.sql`
 
-**Incremental Migrations (7 Files):**
+**Incremental Migrations (9 Files):**
 1. `add_video_consultation_columns.sql`
 2. `add_notification_system_columns.sql`
 3. `add_doctor_verification_workflow.sql`
@@ -20,6 +20,8 @@ There is **1** baseline bootstrap script plus **7** incremental SQL migrations i
 5. `add_phase3_payments_and_fee_snapshots.sql`
 6. `add_phase4_verification_trust_enhancements.sql`
 7. `add_phase5_webrtc_consultation_lifecycle.sql`
+8. `add_phase7_medical_records_prescriptions_family.sql`
+9. `add_prescription_version_history.sql`
 
 > **Important:** There is no automated migration runner CLI in `backend/package.json`. Existing files must **not** be executed blindly in alphabetical order.
 
@@ -50,11 +52,11 @@ There is **1** baseline bootstrap script plus **7** incremental SQL migrations i
 
 ---
 
-## 3. Safe Dependency Execution Order (Incremental Migrations `1 → 7`)
+## 3. Safe Dependency Execution Order (Incremental Migrations `1 → 9`)
 
-Do **NOT** execute these scripts alphabetically. Alphabetical sorting runs `add_doctor_verification_workflow.sql` before `add_video_consultation_columns.sql` and causes `add_phase5_webrtc_consultation_lifecycle.sql` to run before `video_provider` / `video_call_status` exist.
+Do **NOT** execute these scripts alphabetically. Alphabetical sorting runs `add_doctor_verification_workflow.sql` before `add_video_consultation_columns.sql` (causing `add_phase5_webrtc_consultation_lifecycle.sql` to run before `video_provider` / `video_call_status` exist) and runs `add_prescription_version_history.sql` after `add_phase7_medical_records_prescriptions_family.sql` only by coincidence while scrambling Phase 1–5 dependencies.
 
-Run strictly in this order (`0` on fresh empty DBs only; `1 → 7` on baseline/existing DBs for unapplied files):
+Run strictly in this order (`0` on fresh empty DBs only; `1 → 9` on baseline/existing DBs for unapplied files):
 
 0. *(Fresh empty DB only)* `000_baseline_schema.sql` — creates all 14 baseline tables, `public.schema_migrations`, and records `task6_phase1_area_coordinates`.
 1. `add_video_consultation_columns.sql` — adds `doctors.supports_video` and `appointments.consultation_mode`, `video_provider`, `video_room_name`, `video_call_status`, `video_started_at`, `video_ended_at` + unique index `idx_appointments_video_room_name`.
@@ -64,15 +66,19 @@ Run strictly in this order (`0` on fresh empty DBs only; `1 → 7` on baseline/e
 5. `add_phase3_payments_and_fee_snapshots.sql` — ensures `public.schema_migrations` (`IF NOT EXISTS`), adds & backfills `appointments.consultation_fee`, ensures `doctor_payment_methods` & `appointment_payments`, creates `payment_transactions`.
 6. `add_phase4_verification_trust_enhancements.sql` — *(depends on #3)* adds `requested_documents` & `verification_feedback`, expands `doctors_verification_status_check`, installs update-blocking trigger `trg_prevent_verif_audit_update` on `doctor_verification_audit_logs`.
 7. `add_phase5_webrtc_consultation_lifecycle.sql` — *(depends on #1)* sets default `appointments.video_provider = 'webrtc_p2p'`, adds `video_patient_waiting_at`, `video_doctor_ready_at`, `video_last_connection_error`, and `appointments_video_call_status_check`.
+8. `add_phase7_medical_records_prescriptions_family.sql` — *(depends on baseline `patients`, `appointments`, `users`, `doctors`)* creates `patient_family_members` (with composite unique `(id, patient_id)`), adds `appointments.family_member_id` + `appointments_family_member_owner_fkey`, creates `medical_records`, `prescriptions` (1 per `appointment_id`, snapshot columns, `prescriptions_family_member_owner_fkey`), `prescription_items`, and `medical_access_audit_logs` + append-only immutability trigger `trg_prevent_medical_audit_mutation`, and records migration tracking in `schema_migrations`.
+9. `add_prescription_version_history.sql` — *(strictly depends on #8)* creates append-only `prescription_versions`, installs `trg_prevent_prescription_version_mutation` (`BEFORE UPDATE OR DELETE`), adds `version_number` & `is_current` + `idx_prescription_items_rx_current` to `prescription_items`, and records migration tracking in `schema_migrations`.
 
 ---
 
 ## 4. Idempotency, Transaction & Legacy Data Risks
 
-- **Transaction safety:** `000_baseline_schema.sql` and all `7` incremental migrations execute inside `BEGIN; ... COMMIT;`.
-- **Incremental idempotency:** Migrations `1 → 7` use `ADD COLUMN IF NOT EXISTS`, `CREATE [UNIQUE] INDEX IF NOT EXISTS`, and `ON CONFLICT (migration_name) DO NOTHING` in `schema_migrations`.
+- **Transaction safety:** `000_baseline_schema.sql` and all `9` incremental migrations execute inside `BEGIN; ... COMMIT;`.
+- **Incremental idempotency:** Migrations `1 → 9` use `ADD COLUMN IF NOT EXISTS`, `CREATE TABLE IF NOT EXISTS`, `CREATE [UNIQUE] INDEX IF NOT EXISTS`, `DROP TRIGGER IF EXISTS ... CREATE TRIGGER`, and `ON CONFLICT (migration_name) DO NOTHING` in `schema_migrations`.
+- **Current Phase 7 Deployment Status:** Migrations `#8` and `#9` have been applied to the local development database (`doctor_markaz`), while **Neon staging/production remain unapplied** until explicitly authorized for staging/production rollout.
 - **Legacy data hazards on existing DBs (e.g., Neon):**
   - If `add_doctor_verification_workflow.sql` runs on a database with duplicate `doctors.user_id` rows or duplicate non-empty `doctors.pmdc_number` values, `doctors_user_id_unique` or `idx_doctors_pmdc_number_unique` will abort the transaction.
   - `add_phase3`, `add_phase4`, and `add_phase5` drop and recreate `CHECK` constraints (`appointment_payment_method_check`, `appointment_payment_status_check`, `doctors_verification_status_check`, `appointments_video_call_status_check`), which will fail if legacy rows hold values outside the allowed sets.
   - `add_phase3` updates `appointments.consultation_fee` where `IS NULL` and backfills `appointment_payments.paid_at` where `status = 'paid' AND paid_at IS NULL`.
+  - Migrations `#8` and `#9` install `BEFORE UPDATE OR DELETE` immutability triggers (`trg_prevent_medical_audit_mutation`, `trg_prevent_prescription_version_mutation`); any backfill or cleanup on `medical_access_audit_logs` or `prescription_versions` is blocked at the database level once written.
   - Always audit `SELECT migration_name, applied_at FROM public.schema_migrations ORDER BY applied_at;` on an isolated **Neon staging branch** first, never directly on production Neon.

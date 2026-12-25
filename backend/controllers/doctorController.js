@@ -1,23 +1,15 @@
 const doctorService = require("../services/doctorService");
-const { parsePositiveId } = require("../middleware/validationMiddleware");
+const { MAX_PG_INT4, parsePositiveId } = require("../middleware/validationMiddleware");
+const { parsePaginationParams } = require("../utils/clinicalHelpers");
 
 async function listPublicDoctors(req, res, next) {
   try {
-    const {
-      video_consultation_enabled,
-      video_provider,
-      video_has_turn,
-      video_notice,
-      doctors,
-    } = await doctorService.listPublicDoctors();
+    const pagination = parsePaginationParams(req.query, { defaultLimit: 100, maxLimit: 200 });
+    const data = await doctorService.listPublicDoctors(pagination);
     return res.json({
       success: true,
-      video_consultation_enabled,
-      video_provider,
-      video_has_turn,
-      video_notice,
-      count: doctors.length,
-      doctors,
+      ...data,
+      count: data.doctors.length,
     });
   } catch (error) {
     return next(error);
@@ -27,25 +19,17 @@ async function listPublicDoctors(req, res, next) {
 async function searchPublicDoctors(req, res, next) {
   try {
     const { area, specialization, name } = req.query;
-    const {
-      video_consultation_enabled,
-      video_provider,
-      video_has_turn,
-      video_notice,
-      doctors,
-    } = await doctorService.searchPublicDoctors({
+    const pagination = parsePaginationParams(req.query, { defaultLimit: 100, maxLimit: 200 });
+    const data = await doctorService.searchPublicDoctors({
       area,
       specialization,
       name,
+      ...pagination,
     });
     return res.json({
       success: true,
-      video_consultation_enabled,
-      video_provider,
-      video_has_turn,
-      video_notice,
-      count: doctors.length,
-      doctors,
+      ...data,
+      count: data.doctors.length,
     });
   } catch (error) {
     return next(error);
@@ -54,13 +38,17 @@ async function searchPublicDoctors(req, res, next) {
 
 async function getPublicDoctor(req, res, next) {
   try {
+    const doctorId = parsePositiveId(req.params.id, { max: MAX_PG_INT4 });
+    if (!doctorId) {
+      return res.status(400).json({ success: false, message: "Invalid doctor ID." });
+    }
     const {
       video_consultation_enabled,
       video_provider,
       video_has_turn,
       video_notice,
       doctor,
-    } = await doctorService.getPublicDoctor(req.params.id);
+    } = await doctorService.getPublicDoctor(doctorId);
     return res.json({
       success: true,
       video_consultation_enabled,
@@ -76,7 +64,7 @@ async function getPublicDoctor(req, res, next) {
 
 async function getPublicAvailability(req, res, next) {
   try {
-    const doctorId = parsePositiveId(req.params.id);
+    const doctorId = parsePositiveId(req.params.id, { max: MAX_PG_INT4 });
     if (!doctorId) {
       return res.status(400).json({ success: false, message: "Invalid doctor ID." });
     }
@@ -89,8 +77,12 @@ async function getPublicAvailability(req, res, next) {
 
 async function getPublicBookedSlots(req, res, next) {
   try {
+    const doctorId = parsePositiveId(req.params.id, { max: MAX_PG_INT4 });
+    if (!doctorId) {
+      return res.status(400).json({ success: false, message: "Invalid doctor ID." });
+    }
     const data = await doctorService.getPublicBookedSlots({
-      doctorId: req.params.id,
+      doctorId,
       date: req.query.date,
     });
     return res.json({
@@ -105,7 +97,7 @@ async function getPublicBookedSlots(req, res, next) {
 
 async function getAlternativeDoctors(req, res, next) {
   try {
-    const doctorId = parsePositiveId(req.params.id);
+    const doctorId = parsePositiveId(req.params.id, { max: MAX_PG_INT4 });
     if (!doctorId) {
       return res.status(400).json({
         success: false,

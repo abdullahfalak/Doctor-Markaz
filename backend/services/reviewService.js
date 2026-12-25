@@ -3,19 +3,21 @@ const appointmentModel = require("../models/appointmentModel");
 const reviewModel = require("../models/reviewModel");
 const { AppError } = require("../utils/responseUtils");
 
-async function getDoctorReviews(doctorId) {
+async function getDoctorReviews(doctorId, pagination = {}) {
   const approved = await doctorModel.isPublicApprovedById(doctorId);
   if (!approved) {
     throw new AppError(404, "Doctor not found.");
   }
 
-  const reviews = await reviewModel.listByDoctorId(doctorId);
-  const { total_reviews, average_rating } = await reviewModel.getDoctorReviewSummary(doctorId);
+  const [paginated, summary] = await Promise.all([
+    reviewModel.listByDoctorId(doctorId, { ...pagination, withMeta: true }),
+    reviewModel.getDoctorReviewSummary(doctorId),
+  ]);
 
   return {
-    total_reviews,
-    average_rating: parseFloat(average_rating),
-    reviews,
+    total_reviews: summary.total_reviews,
+    average_rating: parseFloat(summary.average_rating),
+    ...paginated,
   };
 }
 

@@ -1,6 +1,7 @@
 const verificationService = require("../services/verificationService");
+const { sendPrivateFileResponse } = require("../services/privateStorage");
 const { validateDoctorVerificationUpdateInput } = require("../utils/validationUtils");
-const { parsePositiveId } = require("../middleware/validationMiddleware");
+const { MAX_PG_INT4, parsePositiveId } = require("../middleware/validationMiddleware");
 
 function getClientIp(req) {
   return req.ip || req.headers["x-forwarded-for"]?.toString().split(",")[0]?.trim() || null;
@@ -79,7 +80,7 @@ async function uploadVerificationDocument(req, res, next) {
 
 async function deleteVerificationDocument(req, res, next) {
   try {
-    const docId = parsePositiveId(req.params.docId);
+    const docId = parsePositiveId(req.params.docId, { max: MAX_PG_INT4 });
     if (!docId) {
       return res.status(400).json({ success: false, message: "Invalid document ID." });
     }
@@ -99,7 +100,7 @@ async function deleteVerificationDocument(req, res, next) {
 
 async function streamDocument(req, res, next, { adminOnly = false } = {}) {
   try {
-    const docId = parsePositiveId(req.params.docId);
+    const docId = parsePositiveId(req.params.docId, { max: MAX_PG_INT4 });
     if (!docId) {
       return res.status(400).json({ success: false, message: "Invalid document ID." });
     }
@@ -110,14 +111,12 @@ async function streamDocument(req, res, next, { adminOnly = false } = {}) {
       adminOnly,
     });
 
-    res.setHeader("Content-Type", doc.mime_type);
-    res.setHeader("Cache-Control", "private, no-store, max-age=0");
-    res.setHeader("X-Content-Type-Options", "nosniff");
-    res.setHeader(
-      "Content-Disposition",
-      `inline; filename="${doc.original_filename || "document"}"`
-    );
-    return res.send(buffer);
+    return sendPrivateFileResponse(res, {
+      buffer,
+      mimeType: doc.mime_type,
+      originalFilename: doc.original_filename,
+      defaultFilename: "document",
+    });
   } catch (error) {
     return next(error);
   }
@@ -158,7 +157,7 @@ async function listVerificationQueue(req, res, next) {
 
 async function getDoctorDossier(req, res, next) {
   try {
-    const doctorId = parsePositiveId(req.params.id);
+    const doctorId = parsePositiveId(req.params.id, { max: MAX_PG_INT4 });
     if (!doctorId) {
       return res.status(400).json({ success: false, message: "Invalid doctor ID." });
     }
@@ -174,7 +173,7 @@ async function getDoctorDossier(req, res, next) {
 
 async function updateVerificationStatus(req, res, next) {
   try {
-    const doctorId = parsePositiveId(req.params.id);
+    const doctorId = parsePositiveId(req.params.id, { max: MAX_PG_INT4 });
     if (!doctorId) {
       return res.status(400).json({ success: false, message: "Invalid doctor ID." });
     }

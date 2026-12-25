@@ -1,6 +1,7 @@
 const appointmentService = require("../services/appointmentService");
 const videoService = require("../services/videoService");
-const { parsePositiveId } = require("../middleware/validationMiddleware");
+const { MAX_PG_INT4, parsePositiveId } = require("../middleware/validationMiddleware");
+const { parsePaginationParams } = require("../utils/clinicalHelpers");
 
 async function createAppointment(req, res, next) {
   try {
@@ -18,9 +19,30 @@ async function createAppointment(req, res, next) {
   }
 }
 
+const ALLOWED_APPOINTMENT_SCOPES = new Set(["all", "upcoming", "history"]);
+
+function parseAppointmentScopeParam(rawScope) {
+  if (rawScope === undefined || rawScope === "") {
+    return "all";
+  }
+  const normalized = String(rawScope).trim().toLowerCase();
+  if (!ALLOWED_APPOINTMENT_SCOPES.has(normalized)) {
+    return null;
+  }
+  return normalized;
+}
+
 async function getMyAppointments(req, res, next) {
   try {
-    const data = await appointmentService.getPatientAppointments(req.user.id);
+    const scope = parseAppointmentScopeParam(req.query?.scope);
+    if (!scope) {
+      return res.status(400).json({ success: false, message: "scope must be all, upcoming, or history." });
+    }
+    const pagination = parsePaginationParams(req.query, { defaultLimit: 100, maxLimit: 200 });
+    const data = await appointmentService.getPatientAppointments(req.user.id, {
+      ...pagination,
+      scope,
+    });
     return res.json({
       success: true,
       ...data,
@@ -32,7 +54,7 @@ async function getMyAppointments(req, res, next) {
 
 async function cancelAppointment(req, res, next) {
   try {
-    const appointmentId = parsePositiveId(req.params.id);
+    const appointmentId = parsePositiveId(req.params.id, { max: MAX_PG_INT4 });
     if (!appointmentId) {
       return res.status(400).json({ success: false, message: "Invalid appointment ID." });
     }
@@ -52,7 +74,15 @@ async function cancelAppointment(req, res, next) {
 
 async function getDoctorAppointments(req, res, next) {
   try {
-    const data = await appointmentService.getDoctorAppointments(req.user.id);
+    const scope = parseAppointmentScopeParam(req.query?.scope);
+    if (!scope) {
+      return res.status(400).json({ success: false, message: "scope must be all, upcoming, or history." });
+    }
+    const pagination = parsePaginationParams(req.query, { defaultLimit: 100, maxLimit: 200 });
+    const data = await appointmentService.getDoctorAppointments(req.user.id, {
+      ...pagination,
+      scope,
+    });
     return res.json({
       success: true,
       ...data,
@@ -64,7 +94,7 @@ async function getDoctorAppointments(req, res, next) {
 
 async function updateDoctorAppointmentStatus(req, res, next) {
   try {
-    const appointmentId = parsePositiveId(req.params.id);
+    const appointmentId = parsePositiveId(req.params.id, { max: MAX_PG_INT4 });
     if (!appointmentId) {
       return res.status(400).json({ success: false, message: "Invalid appointment ID" });
     }
@@ -85,7 +115,7 @@ async function updateDoctorAppointmentStatus(req, res, next) {
 
 async function rescheduleByPatient(req, res, next) {
   try {
-    const appointmentId = parsePositiveId(req.params.id);
+    const appointmentId = parsePositiveId(req.params.id, { max: MAX_PG_INT4 });
     if (!appointmentId) {
       return res.status(400).json({ success: false, message: "Invalid appointment ID." });
     }
@@ -107,7 +137,7 @@ async function rescheduleByPatient(req, res, next) {
 
 async function rescheduleByDoctor(req, res, next) {
   try {
-    const appointmentId = parsePositiveId(req.params.id);
+    const appointmentId = parsePositiveId(req.params.id, { max: MAX_PG_INT4 });
     if (!appointmentId) {
       return res.status(400).json({ success: false, message: "Invalid appointment ID." });
     }
@@ -129,7 +159,7 @@ async function rescheduleByDoctor(req, res, next) {
 
 async function patientCheckIn(req, res, next) {
   try {
-    const appointmentId = parsePositiveId(req.params.id);
+    const appointmentId = parsePositiveId(req.params.id, { max: MAX_PG_INT4 });
     if (!appointmentId) {
       return res.status(400).json({ success: false, message: "Invalid appointment ID." });
     }
@@ -148,7 +178,7 @@ async function patientCheckIn(req, res, next) {
 
 async function getPublicLiveQueue(req, res, next) {
   try {
-    const doctorId = parsePositiveId(req.params.id);
+    const doctorId = parsePositiveId(req.params.id, { max: MAX_PG_INT4 });
     if (!doctorId) {
       return res.status(400).json({ success: false, message: "Invalid doctor ID." });
     }
@@ -240,7 +270,7 @@ async function skipCurrentPatient(req, res, next) {
 
 async function doctorManualCheckIn(req, res, next) {
   try {
-    const appointmentId = parsePositiveId(req.params.id);
+    const appointmentId = parsePositiveId(req.params.id, { max: MAX_PG_INT4 });
     if (!appointmentId) {
       return res.status(400).json({ success: false, message: "Invalid appointment ID." });
     }
@@ -260,7 +290,7 @@ async function doctorManualCheckIn(req, res, next) {
 
 async function getVideoSession(req, res, next) {
   try {
-    const appointmentId = parsePositiveId(req.params.id);
+    const appointmentId = parsePositiveId(req.params.id, { max: MAX_PG_INT4 });
     if (!appointmentId) {
       return res.status(400).json({ success: false, message: "Invalid appointment ID." });
     }
@@ -276,7 +306,7 @@ async function getVideoSession(req, res, next) {
 
 async function startVideoCall(req, res, next) {
   try {
-    const appointmentId = parsePositiveId(req.params.id);
+    const appointmentId = parsePositiveId(req.params.id, { max: MAX_PG_INT4 });
     if (!appointmentId) {
       return res.status(400).json({ success: false, message: "Invalid appointment ID." });
     }
@@ -292,7 +322,7 @@ async function startVideoCall(req, res, next) {
 
 async function patientEnterVideoWaiting(req, res, next) {
   try {
-    const appointmentId = parsePositiveId(req.params.id);
+    const appointmentId = parsePositiveId(req.params.id, { max: MAX_PG_INT4 });
     if (!appointmentId) {
       return res.status(400).json({ success: false, message: "Invalid appointment ID." });
     }
@@ -308,7 +338,7 @@ async function patientEnterVideoWaiting(req, res, next) {
 
 async function updateVideoConnectionState(req, res, next) {
   try {
-    const appointmentId = parsePositiveId(req.params.id);
+    const appointmentId = parsePositiveId(req.params.id, { max: MAX_PG_INT4 });
     if (!appointmentId) {
       return res.status(400).json({ success: false, message: "Invalid appointment ID." });
     }
@@ -329,7 +359,7 @@ async function updateVideoConnectionState(req, res, next) {
 
 async function endVideoCall(req, res, next) {
   try {
-    const appointmentId = parsePositiveId(req.params.id);
+    const appointmentId = parsePositiveId(req.params.id, { max: MAX_PG_INT4 });
     if (!appointmentId) {
       return res.status(400).json({ success: false, message: "Invalid appointment ID." });
     }

@@ -167,35 +167,21 @@ async function updateDoctorConsultationFee({ userId, consultationFee }) {
   };
 }
 
-async function getPatientPayments(userId) {
-  const payments = await paymentModel.listPaymentsForPatientUser(userId);
-  let paidTotal = 0;
-  let pendingTotal = 0;
-  let refundedTotal = 0;
-
-  for (const row of payments) {
-    const amt = Number(row.amount || 0);
-    if (row.payment_status === "paid") {
-      paidTotal += amt;
-    } else if (
-      (row.payment_status === "pending" || row.payment_status === "submitted") &&
-      row.appointment_status !== "cancelled"
-    ) {
-      pendingTotal += amt;
-    } else if (row.payment_status === "refunded") {
-      refundedTotal += amt;
-    }
-  }
+async function getPatientPayments(userId, pagination = {}) {
+  const [summaryRow, paginated] = await Promise.all([
+    paymentModel.getPatientPaymentSummary(userId),
+    paymentModel.listPaymentsForPatientUser(userId, { ...pagination, withMeta: true }),
+  ]);
 
   return {
     currency: "PKR",
     summary: {
-      paid_total: Number(paidTotal.toFixed(2)),
-      pending_total: Number(pendingTotal.toFixed(2)),
-      refunded_total: Number(refundedTotal.toFixed(2)),
-      total_records: payments.length,
+      paid_total: Number(Number(summaryRow?.paid_total || 0).toFixed(2)),
+      pending_total: Number(Number(summaryRow?.pending_total || 0).toFixed(2)),
+      refunded_total: Number(Number(summaryRow?.refunded_total || 0).toFixed(2)),
+      total_records: Number(summaryRow?.total_records ?? paginated.total ?? 0),
     },
-    payments,
+    ...paginated,
   };
 }
 
@@ -704,12 +690,13 @@ async function handleVerifiedWebhook({ rawBody, signatureHeader, body }) {
   }
 }
 
-async function getAppointmentTransactionHistory({ actorUserId, actorRole, appointmentId }) {
+async function getAppointmentTransactionHistory({ actorUserId, actorRole, appointmentId, pagination = {} }) {
   const client = await defaultDb.connect();
+  let txStarted = false;
   try {
-    await client.query("BEGIN");
-    const ctx = await paymentModel.lockPaymentContextByAppointmentId(appointmentId, client);
-    await client.query("COMMIT");
+    await client.query("BEGIN READ ONLY");
+    txStarted = true;
+    const ctx = await paymentModel.findPaymentContextByAppointmentId(appointmentId, client);
     if (!ctx) {
       throw new AppError(404, "Payment record not found.");
     }
@@ -719,7 +706,16 @@ async function getAppointmentTransactionHistory({ actorUserId, actorRole, appoin
     if (actorRole === "doctor" && Number(ctx.doctor_user_id) !== Number(actorUserId)) {
       throw new AppError(403, "You can only view payment history for your own appointments.");
     }
-    const transactions = await paymentModel.listTransactionHistoryForAppointment(appointmentId);
+    const paginated = await paymentModel.listTransactionHistoryForAppointment(
+      appointmentId,
+      {
+        ...pagination,
+        withMeta: true,
+      },
+      client
+    );
+    await client.query("COMMIT");
+    txStarted = false;
     return {
       payment: {
         payment_id: ctx.id,
@@ -730,10 +726,12 @@ async function getAppointmentTransactionHistory({ actorUserId, actorRole, appoin
         status: ctx.status,
         transaction_reference: ctx.transaction_reference,
       },
-      transactions,
+      ...paginated,
     };
   } catch (error) {
-    await client.query("ROLLBACK").catch(() => {});
+    if (txStarted) {
+      await client.query("ROLLBACK").catch(() => {});
+    }
     throw error;
   } finally {
     client.release();

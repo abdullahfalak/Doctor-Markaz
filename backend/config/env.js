@@ -49,6 +49,15 @@ function isStagingEnv() {
   return normalizeEnvFlag(process.env.NODE_ENV) === "staging";
 }
 
+function isRenderRuntime() {
+  return normalizeEnvFlag(process.env.RENDER) === "true" || Boolean(normalizeEnvFlag(process.env.RENDER_SERVICE_ID));
+}
+
+function isExplicitDeployedAppEnv() {
+  const appEnv = normalizeEnvFlag(process.env.APP_ENV);
+  return appEnv === "production" || appEnv === "staging";
+}
+
 function isVercelRuntime() {
   const vercel = normalizeEnvFlag(process.env.VERCEL);
   const vercelEnv = normalizeEnvFlag(process.env.VERCEL_ENV);
@@ -62,12 +71,18 @@ function isVercelRuntime() {
 }
 
 /**
- * Identify any deployed runtime (production, staging, or Vercel preview/production)
- * while treating local development and automated NODE_ENV=test runs without
- * explicit deployment markers as non-deployed.
+ * Identify any deployed runtime (production, staging, Vercel preview/production,
+ * Render, or explicit APP_ENV) while treating local development and automated
+ * NODE_ENV=test runs without explicit deployment markers as non-deployed.
  */
 function isDeployedEnvironment() {
-  return isProductionEnv() || isStagingEnv() || isVercelRuntime();
+  return (
+    isProductionEnv() ||
+    isStagingEnv() ||
+    isVercelRuntime() ||
+    isRenderRuntime() ||
+    isExplicitDeployedAppEnv()
+  );
 }
 
 /**
@@ -120,8 +135,30 @@ function validateJwtSecretConfig({
   return { ok: true };
 }
 
+function validateDatabaseConfig({ isProd = isDeployedEnvironment() } = {}) {
+  if (!isProd) {
+    return { ok: true };
+  }
+
+  const rawDbUrl =
+    process.env.DATABASE_URL ||
+    process.env.POSTGRES_URL ||
+    process.env.POSTGRES_PRISMA_URL ||
+    process.env.NEON_DATABASE_URL;
+  const dbHost = typeof process.env.DB_HOST === "string" ? process.env.DB_HOST.trim() : "";
+
+  if ((!rawDbUrl || !String(rawDbUrl).trim()) && !dbHost) {
+    throw new Error(
+      "Startup aborted: DATABASE_URL (or DB_HOST) is required in deployed environments."
+    );
+  }
+
+  return { ok: true };
+}
+
 function validateProductionStartupConfig() {
   validateJwtSecretConfig();
+  validateDatabaseConfig();
 }
 
 module.exports = {
@@ -130,7 +167,10 @@ module.exports = {
   isProductionEnv,
   isStagingEnv,
   isVercelRuntime,
+  isRenderRuntime,
+  isExplicitDeployedAppEnv,
   isDeployedEnvironment,
   validateJwtSecretConfig,
+  validateDatabaseConfig,
   validateProductionStartupConfig,
 };

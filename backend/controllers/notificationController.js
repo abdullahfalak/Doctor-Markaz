@@ -1,5 +1,5 @@
 const notificationService = require("../services/notificationService");
-const { parsePositiveId } = require("../middleware/validationMiddleware");
+const { MAX_PG_INT4, parsePositiveId } = require("../middleware/validationMiddleware");
 
 async function getNotifications(req, res, next) {
   try {
@@ -50,7 +50,7 @@ async function markAllRead(req, res, next) {
 
 async function markOneRead(req, res, next) {
   try {
-    const notificationId = parsePositiveId(req.params.id);
+    const notificationId = parsePositiveId(req.params.id, { max: MAX_PG_INT4 });
     if (!notificationId) {
       return res.status(400).json({ success: false, message: "Invalid notification ID." });
     }

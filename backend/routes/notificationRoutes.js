@@ -1,11 +1,19 @@
 const express = require("express");
 const { authenticateToken } = require("../middleware/authMiddleware");
 const { ensurePatientOrDoctor } = require("../middleware/roleMiddleware");
+const { pollingIpLimiter, authenticatedPollingLimiter } = require("../middleware/rateLimitMiddleware");
 const notificationController = require("../controllers/notificationController");
 
 const router = express.Router();
 
-router.get("/api/notifications", authenticateToken, ensurePatientOrDoctor, notificationController.getNotifications);
+router.get(
+  "/api/notifications",
+  pollingIpLimiter,
+  authenticateToken,
+  ensurePatientOrDoctor,
+  authenticatedPollingLimiter,
+  notificationController.getNotifications
+);
 router.patch(
   "/api/notifications/read-all",
   authenticateToken,

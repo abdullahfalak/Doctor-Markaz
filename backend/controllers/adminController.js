@@ -1,6 +1,7 @@
 const adminService = require("../services/adminService");
 const authService = require("../services/authService");
-const { parsePositiveId } = require("../middleware/validationMiddleware");
+const { MAX_PG_INT4, parsePositiveId } = require("../middleware/validationMiddleware");
+const { parsePaginationParams } = require("../utils/clinicalHelpers");
 
 async function getStats(req, res, next) {
   try {
@@ -13,8 +14,9 @@ async function getStats(req, res, next) {
 
 async function listDoctors(req, res, next) {
   try {
-    const doctors = await adminService.listDoctors();
-    return res.json({ success: true, doctors });
+    const pagination = parsePaginationParams(req.query, { defaultLimit: 100, maxLimit: 200 });
+    const data = await adminService.listDoctors(pagination);
+    return res.json({ success: true, ...data });
   } catch (error) {
     return next(error);
   }
@@ -38,7 +40,7 @@ async function addDoctor(req, res, next) {
 
 async function editDoctor(req, res, next) {
   try {
-    const doctorId = parsePositiveId(req.params.id);
+    const doctorId = parsePositiveId(req.params.id, { max: MAX_PG_INT4 });
     if (!doctorId) {
       return res.status(400).json({ success: false, message: "Invalid doctor ID" });
     }
@@ -59,7 +61,7 @@ async function editDoctor(req, res, next) {
 
 async function verifyDoctor(req, res, next) {
   try {
-    const doctorId = parsePositiveId(req.params.id);
+    const doctorId = parsePositiveId(req.params.id, { max: MAX_PG_INT4 });
     if (!doctorId) {
       return res.status(400).json({ success: false, message: "Invalid doctor ID." });
     }
@@ -79,7 +81,7 @@ async function verifyDoctor(req, res, next) {
 
 async function unverifyDoctor(req, res, next) {
   try {
-    const doctorId = parsePositiveId(req.params.id);
+    const doctorId = parsePositiveId(req.params.id, { max: MAX_PG_INT4 });
     if (!doctorId) {
       return res.status(400).json({ success: false, message: "Invalid doctor ID." });
     }
@@ -99,7 +101,7 @@ async function unverifyDoctor(req, res, next) {
 
 async function deactivateDoctor(req, res, next) {
   try {
-    const doctorId = parsePositiveId(req.params.id);
+    const doctorId = parsePositiveId(req.params.id, { max: MAX_PG_INT4 });
     if (!doctorId) {
       return res.status(400).json({ success: false, message: "Invalid doctor ID." });
     }
@@ -120,7 +122,7 @@ async function deactivateDoctor(req, res, next) {
 
 async function deleteDoctor(req, res, next) {
   try {
-    const doctorId = parsePositiveId(req.params.id);
+    const doctorId = parsePositiveId(req.params.id, { max: MAX_PG_INT4 });
     if (!doctorId) {
       return res.status(400).json({ success: false, message: "Invalid doctor ID." });
     }
@@ -137,8 +139,9 @@ async function deleteDoctor(req, res, next) {
 
 async function listPatients(req, res, next) {
   try {
-    const patients = await adminService.listPatients();
-    return res.json({ success: true, patients });
+    const pagination = parsePaginationParams(req.query, { defaultLimit: 100, maxLimit: 200 });
+    const data = await adminService.listPatients(pagination);
+    return res.json({ success: true, ...data });
   } catch (error) {
     return next(error);
   }
@@ -146,7 +149,8 @@ async function listPatients(req, res, next) {
 
 async function listAppointments(req, res, next) {
   try {
-    const data = await adminService.listAppointments();
+    const pagination = parsePaginationParams(req.query, { defaultLimit: 100, maxLimit: 200 });
+    const data = await adminService.listAppointments(pagination);
     return res.json({ success: true, ...data });
   } catch (error) {
     return next(error);
@@ -155,8 +159,12 @@ async function listAppointments(req, res, next) {
 
 async function updateAppointmentStatus(req, res, next) {
   try {
+    const appointmentId = parsePositiveId(req.params.id, { max: MAX_PG_INT4 });
+    if (!appointmentId) {
+      return res.status(400).json({ success: false, message: "Invalid appointment ID." });
+    }
     const appointment = await adminService.updateAppointmentStatus({
-      appointmentId: req.params.id,
+      appointmentId,
       status: req.body?.status,
     });
     return res.json({
@@ -193,7 +201,7 @@ async function addSpecialization(req, res, next) {
 
 async function editSpecialization(req, res, next) {
   try {
-    const specId = parsePositiveId(req.params.id);
+    const specId = parsePositiveId(req.params.id, { max: MAX_PG_INT4 });
     if (!specId) {
       return res.status(400).json({ success: false, message: "Invalid specialization ID." });
     }
@@ -213,7 +221,7 @@ async function editSpecialization(req, res, next) {
 
 async function deleteSpecialization(req, res, next) {
   try {
-    const specId = parsePositiveId(req.params.id);
+    const specId = parsePositiveId(req.params.id, { max: MAX_PG_INT4 });
     if (!specId) {
       return res.status(400).json({ success: false, message: "Invalid specialization ID." });
     }
@@ -251,7 +259,7 @@ async function addArea(req, res, next) {
 
 async function editArea(req, res, next) {
   try {
-    const areaId = parsePositiveId(req.params.id);
+    const areaId = parsePositiveId(req.params.id, { max: MAX_PG_INT4 });
     if (!areaId) {
       return res.status(400).json({ success: false, message: "Invalid area ID." });
     }
@@ -268,7 +276,7 @@ async function editArea(req, res, next) {
 
 async function deleteArea(req, res, next) {
   try {
-    const areaId = parsePositiveId(req.params.id);
+    const areaId = parsePositiveId(req.params.id, { max: MAX_PG_INT4 });
     if (!areaId) {
       return res.status(400).json({ success: false, message: "Invalid area ID." });
     }
@@ -284,7 +292,7 @@ async function deleteArea(req, res, next) {
 
 async function resetUserPassword(req, res, next) {
   try {
-    const targetUserId = parsePositiveId(req.params.id);
+    const targetUserId = parsePositiveId(req.params.id, { max: MAX_PG_INT4 });
     if (!targetUserId) {
       return res.status(400).json({ success: false, message: "Invalid user ID." });
     }

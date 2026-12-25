@@ -31,8 +31,8 @@ async function getStats() {
   };
 }
 
-async function listDoctors() {
-  return doctorModel.listAdminDoctors();
+async function listDoctors(pagination = {}) {
+  return doctorModel.listAdminDoctors({ ...pagination, withMeta: true });
 }
 
 async function addDoctor({ adminUserId, body }) {
@@ -176,7 +176,7 @@ async function addDoctor({ adminUserId, body }) {
       verification_status: doctor.verification_status,
     };
   } catch (error) {
-    await client.query("ROLLBACK").catch(() => {});
+    await client.query("ROLLBACK").catch(() => { });
     if (error && error.code === "23505") {
       throw new AppError(409, "User with this phone or email already exists");
     }
@@ -316,7 +316,7 @@ async function editDoctor({ adminUserId, doctorId, body }) {
     };
   } catch (error) {
     if (transactionStarted) {
-      await client.query("ROLLBACK").catch(() => {});
+      await client.query("ROLLBACK").catch(() => { });
     }
     if (error && error.code === "23505") {
       throw new AppError(409, "This phone number or email is already in use");
@@ -400,8 +400,7 @@ async function deleteDoctor(doctorId) {
       await client.query("ROLLBACK");
       throw new AppError(
         409,
-        `"${doc.name}" has ${totalAppointments} appointment record${
-          totalAppointments !== 1 ? "s" : ""
+        `"${doc.name}" has ${totalAppointments} appointment record${totalAppointments !== 1 ? "s" : ""
         } and cannot be permanently deleted. Use Deactivate to hide this doctor from public listings while preserving all records.`,
         { extra: { appointment_count: totalAppointments } }
       );
@@ -412,8 +411,7 @@ async function deleteDoctor(doctorId) {
       await client.query("ROLLBACK");
       throw new AppError(
         409,
-        `"${doc.name}" has ${totalReviews} review record${
-          totalReviews !== 1 ? "s" : ""
+        `"${doc.name}" has ${totalReviews} review record${totalReviews !== 1 ? "s" : ""
         } and cannot be permanently deleted.`,
         { extra: { review_count: totalReviews } }
       );
@@ -427,8 +425,7 @@ async function deleteDoctor(doctorId) {
       await client.query("ROLLBACK");
       throw new AppError(
         409,
-        `"${doc.name}" has payment or financial history (${financialRefs} record${
-          financialRefs !== 1 ? "s" : ""
+        `"${doc.name}" has payment or financial history (${financialRefs} record${financialRefs !== 1 ? "s" : ""
         }) and cannot be permanently deleted. Use Deactivate to hide this doctor while preserving financial records.`,
         { extra: { financial_record_count: financialRefs } }
       );
@@ -453,7 +450,7 @@ async function deleteDoctor(doctorId) {
 
     return { doctorName: doc.name, deleted_doctor_id: doctorId };
   } catch (error) {
-    await client.query("ROLLBACK").catch(() => {});
+    await client.query("ROLLBACK").catch(() => { });
     if (error && error.code === "23503") {
       throw new AppError(
         409,
@@ -466,15 +463,18 @@ async function deleteDoctor(doctorId) {
   }
 }
 
-async function listPatients() {
-  return patientModel.listAdminPatients();
+async function listPatients(pagination = {}) {
+  return patientModel.listAdminPatients({ ...pagination, withMeta: true });
 }
 
-async function listAppointments() {
-  const appointments = await appointmentModel.listAdminAppointments();
+async function listAppointments(pagination = {}) {
+  const paginated = await appointmentModel.listAdminAppointments({
+    ...pagination,
+    withMeta: true,
+  });
   return {
     video_feature_enabled: isVideoFeatureEnabled(),
-    appointments,
+    ...paginated,
   };
 }
 
@@ -498,7 +498,7 @@ async function updateAppointmentStatus({ appointmentId, status }) {
       });
       await payClient.query("COMMIT");
     } catch (payCancelError) {
-      await payClient.query("ROLLBACK").catch(() => {});
+      await payClient.query("ROLLBACK").catch(() => { });
       if (!payCancelError || payCancelError.code !== "42P01") {
         console.error("Admin cancel payment cleanup error:", payCancelError.message);
       }
@@ -637,7 +637,7 @@ async function deleteArea(areaId) {
     await client.query("COMMIT");
     return deleted;
   } catch (error) {
-    await client.query("ROLLBACK").catch(() => {});
+    await client.query("ROLLBACK").catch(() => { });
     if (error && error.code === "23503") {
       throw new AppError(409, "Cannot delete — this area is currently referenced by existing records.");
     }

@@ -1,10 +1,12 @@
 const express = require("express");
 const { authenticateToken } = require("../middleware/authMiddleware");
 const { ensureDoctorRole } = require("../middleware/roleMiddleware");
-const { authLimiter } = require("../middleware/rateLimitMiddleware");
+const { authLimiter, pollingIpLimiter, authenticatedPollingLimiter } = require("../middleware/rateLimitMiddleware");
 const doctorController = require("../controllers/doctorController");
 const appointmentController = require("../controllers/appointmentController");
 const authController = require("../controllers/authController");
+const medicalRecordController = require("../controllers/medicalRecordController");
+const prescriptionController = require("../controllers/prescriptionController");
 
 const router = express.Router();
 
@@ -75,7 +77,14 @@ router.post(
   appointmentController.endVideoCall
 );
 
-router.get("/api/doctor/queue/today", authenticateToken, ensureDoctorRole, appointmentController.getDoctorTodayQueue);
+router.get(
+  "/api/doctor/queue/today",
+  pollingIpLimiter,
+  authenticateToken,
+  ensureDoctorRole,
+  authenticatedPollingLimiter,
+  appointmentController.getDoctorTodayQueue
+);
 router.post("/api/doctor/queue/start", authenticateToken, ensureDoctorRole, appointmentController.startClinicSession);
 router.post("/api/doctor/queue/end", authenticateToken, ensureDoctorRole, appointmentController.endClinicSession);
 router.patch(
@@ -99,5 +108,49 @@ router.patch(
 
 router.get("/api/doctor/payment-methods", authenticateToken, ensureDoctorRole, doctorController.getPaymentMethods);
 router.put("/api/doctor/payment-methods", authenticateToken, ensureDoctorRole, doctorController.savePaymentMethod);
+
+// Phase 7 — Doctor appointment clinical context & prescriptions
+router.get(
+  "/api/doctor/appointments/:id/medical-context",
+  authenticateToken,
+  ensureDoctorRole,
+  medicalRecordController.getDoctorAppointmentMedicalContext
+);
+router.get(
+  "/api/doctor/appointments/:id/medical-records/:recordId/file",
+  authenticateToken,
+  ensureDoctorRole,
+  medicalRecordController.streamDoctorAppointmentRecordFile
+);
+router.post(
+  "/api/doctor/appointments/:id/prescription",
+  authenticateToken,
+  ensureDoctorRole,
+  prescriptionController.createPrescription
+);
+router.get(
+  "/api/doctor/appointments/:id/prescription",
+  authenticateToken,
+  ensureDoctorRole,
+  prescriptionController.getDoctorAppointmentPrescription
+);
+router.patch(
+  "/api/doctor/prescriptions/:id",
+  authenticateToken,
+  ensureDoctorRole,
+  prescriptionController.amendPrescription
+);
+router.post(
+  "/api/doctor/prescriptions/:id/void",
+  authenticateToken,
+  ensureDoctorRole,
+  prescriptionController.voidPrescription
+);
+router.get(
+  "/api/doctor/prescriptions/:id/versions",
+  authenticateToken,
+  ensureDoctorRole,
+  prescriptionController.getDoctorPrescriptionVersions
+);
 
 module.exports = router;

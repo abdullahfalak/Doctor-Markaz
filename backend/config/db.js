@@ -1,3 +1,5 @@
+const fs = require("fs");
+const path = require("path");
 const { isDeployedEnvironment } = require("./env");
 
 function getRawDatabaseUrl() {
@@ -19,6 +21,122 @@ function isNeonConnectionString(rawUrl) {
   }
 }
 
+function isLocalDatabaseUrl(rawUrl) {
+  if (!rawUrl) return false;
+  try {
+    const hostname = new URL(rawUrl).hostname.toLowerCase();
+    return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1";
+  } catch {
+    return (
+      rawUrl.includes("localhost") ||
+      rawUrl.includes("127.0.0.1") ||
+      rawUrl.includes("::1")
+    );
+  }
+}
+
+function isLocalHostname(host) {
+  const lower = String(host || "").trim().toLowerCase();
+  return lower === "localhost" || lower === "127.0.0.1" || lower === "::1";
+}
+
+function resolveTrustedCaPem() {
+  const inlineCa = typeof process.env.DB_SSL_CA === "string" ? process.env.DB_SSL_CA.trim() : "";
+  if (inlineCa) {
+    return inlineCa.replace(/\\n/g, "\n");
+  }
+
+  const caFilePath =
+    typeof process.env.DB_SSL_CA_FILE === "string" ? process.env.DB_SSL_CA_FILE.trim() : "";
+  if (caFilePath) {
+    const resolved = path.resolve(caFilePath);
+    if (!fs.existsSync(resolved)) {
+      throw new Error("Database TLS configuration error: DB_SSL_CA_FILE does not exist.");
+    }
+    const content = fs.readFileSync(resolved, "utf8").trim();
+    if (!content) {
+      throw new Error("Database TLS configuration error: DB_SSL_CA_FILE is empty.");
+    }
+    return content;
+  }
+
+  return null;
+}
+
+/**
+ * Build TLS configuration for remote or deployed PostgreSQL connections.
+ * Always enforces server certificate verification (rejectUnauthorized: true)
+ * and supports optional custom CA bundles via DB_SSL_CA or DB_SSL_CA_FILE.
+ */
+function buildVerifiedSslConfig() {
+  const ca = resolveTrustedCaPem();
+  return {
+    rejectUnauthorized: true,
+    ...(ca ? { ca } : {}),
+  };
+}
+
+const UNSAFE_SSL_MODES = new Set(["disable", "no-verify", "prefer", "allow"]);
+const URL_SSL_QUERY_KEYS = new Set([
+  "ssl",
+  "sslmode",
+  "uselibpqcompat",
+  "sslrootcert",
+  "sslcert",
+  "sslkey",
+]);
+
+/**
+ * Validate and strip connection-string SSL query parameters so node-postgres
+ * cannot silently override `poolConfig.ssl` (e.g., dropping custom CA on
+ * `?sslmode=require` or downgrading TLS via `?sslmode=no-verify`/`uselibpqcompat`),
+ * while preserving legitimate non-SSL query options like `connect_timeout` or `application_name`.
+ */
+function normalizeDatabaseUrlForPool(rawUrl, { requireVerifiedSsl }) {
+  let parsed;
+  try {
+    parsed = new URL(rawUrl);
+  } catch {
+    throw new Error("Database configuration error: Invalid DATABASE_URL format.");
+  }
+
+  for (const [rawKey, rawVal] of parsed.searchParams.entries()) {
+    const key = rawKey.toLowerCase();
+    const val = String(rawVal || "").trim().toLowerCase();
+
+    if (requireVerifiedSsl) {
+      if (key === "sslmode" && UNSAFE_SSL_MODES.has(val)) {
+        throw new Error(
+          `Database TLS configuration error: sslmode=${val} is not permitted for deployed or remote PostgreSQL connections.`
+        );
+      }
+      if (key === "ssl" && (val === "0" || val === "false")) {
+        throw new Error(
+          `Database TLS configuration error: ssl=${val} is not permitted for deployed or remote PostgreSQL connections.`
+        );
+      }
+      if (key === "uselibpqcompat" && (val === "true" || val === "1")) {
+        throw new Error(
+          "Database TLS configuration error: uselibpqcompat is not permitted with enforced TLS verification."
+        );
+      }
+      if (key === "sslrootcert" || key === "sslcert" || key === "sslkey") {
+        throw new Error(
+          `Database TLS configuration error: connection-string parameter '${key}' is unsupported; configure trusted CA via DB_SSL_CA or DB_SSL_CA_FILE.`
+        );
+      }
+    }
+  }
+
+  for (const key of Array.from(parsed.searchParams.keys())) {
+    if (URL_SSL_QUERY_KEYS.has(key.toLowerCase())) {
+      parsed.searchParams.delete(key);
+    }
+  }
+
+  return parsed.toString();
+}
+
 function isProductionOrVercel() {
   return isDeployedEnvironment();
 }
@@ -26,11 +144,12 @@ function isProductionOrVercel() {
 function buildHostPoolConfig(hostRaw, useProductionMode) {
   const host = hostRaw.trim();
   const lowerHost = host.toLowerCase();
-  const isRemoteHost =
+  const localHost = isLocalHostname(lowerHost);
+  const useSsl =
+    process.env.DB_SSL === "true" ||
     lowerHost.includes("neon.tech") ||
     lowerHost.includes("aws") ||
-    process.env.DB_SSL === "true" ||
-    useProductionMode;
+    (useProductionMode && !localHost);
 
   return {
     poolConfig: {
@@ -45,7 +164,7 @@ function buildHostPoolConfig(hostRaw, useProductionMode) {
       password: process.env.DB_PASSWORD
         ? process.env.DB_PASSWORD.trim().replace(/^["']|["']$/g, "")
         : undefined,
-      ...(isRemoteHost ? { ssl: { rejectUnauthorized: false } } : {}),
+      ...(useSsl ? { ssl: buildVerifiedSslConfig() } : {}),
       max: Number(process.env.DB_POOL_MAX || 10),
       idleTimeoutMillis: 30000,
       connectionTimeoutMillis: 10000,
@@ -61,10 +180,13 @@ function buildPoolConfig() {
 
   if (useProductionMode) {
     if (rawDatabaseUrl) {
+      const normalizedUrl = normalizeDatabaseUrlForPool(rawDatabaseUrl, {
+        requireVerifiedSsl: true,
+      });
       return {
         poolConfig: {
-          connectionString: rawDatabaseUrl,
-          ssl: { rejectUnauthorized: false },
+          connectionString: normalizedUrl,
+          ssl: buildVerifiedSslConfig(),
           max: Number(process.env.DB_POOL_MAX || 10),
           idleTimeoutMillis: 30000,
           connectionTimeoutMillis: 10000,
@@ -77,15 +199,9 @@ function buildPoolConfig() {
       return buildHostPoolConfig(dbHost, true);
     }
 
-    console.warn("WARNING: Neither DATABASE_URL nor DB_HOST is configured in production environment!");
-    return {
-      poolConfig: {
-        host: "127.0.0.1",
-        port: 5432,
-        database: "doctor_markaz",
-      },
-      configSource: "LOCAL_FALLBACK",
-    };
+    throw new Error(
+      "Startup aborted: DATABASE_URL (or DB_HOST) must be configured in deployed environments."
+    );
   }
 
   // Local development: prioritize explicit local DB_HOST settings over any DATABASE_URL.
@@ -99,14 +215,15 @@ function buildPoolConfig() {
   }
 
   if (rawDatabaseUrl && !isNeonConnectionString(rawDatabaseUrl)) {
-    const isLocalUrl =
-      rawDatabaseUrl.includes("localhost") ||
-      rawDatabaseUrl.includes("127.0.0.1") ||
-      rawDatabaseUrl.includes("::1");
+    const isLocalUrl = isLocalDatabaseUrl(rawDatabaseUrl);
+    const useSsl = !isLocalUrl || process.env.DB_SSL === "true";
+    const normalizedUrl = normalizeDatabaseUrlForPool(rawDatabaseUrl, {
+      requireVerifiedSsl: useSsl,
+    });
     return {
       poolConfig: {
-        connectionString: rawDatabaseUrl,
-        ...(!isLocalUrl ? { ssl: { rejectUnauthorized: false } } : {}),
+        connectionString: normalizedUrl,
+        ...(useSsl ? { ssl: buildVerifiedSslConfig() } : {}),
         max: Number(process.env.DB_POOL_MAX || 10),
         idleTimeoutMillis: 30000,
         connectionTimeoutMillis: 10000,
@@ -117,7 +234,7 @@ function buildPoolConfig() {
 
   if (isNeonConnectionString(rawDatabaseUrl)) {
     console.warn(
-      "Refusing Neon connection string in local development mode without NODE_ENV=production or VERCEL=1; using LOCAL_FALLBACK."
+      "Refusing Neon connection string in local development mode without NODE_ENV=production or deployed runtime markers; using LOCAL_FALLBACK."
     );
   }
 

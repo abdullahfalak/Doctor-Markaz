@@ -1,4 +1,5 @@
 const defaultDb = require("../config/db");
+const { resolveBoundedPagination, buildPaginatedResult } = require("../middleware/validationMiddleware");
 
 async function findDoctorPaymentMethodByMethod({ doctorId, method }, db = defaultDb) {
   const res = await db.query(
@@ -132,9 +133,7 @@ async function insertPaymentTransaction(
   return res.rows[0];
 }
 
-async function lockPaymentContextByAppointmentId(appointmentId, db = defaultDb) {
-  const res = await db.query(
-    `SELECT
+const PAYMENT_CONTEXT_BY_APPOINTMENT_SELECT = `SELECT
        ap.id,
        ap.appointment_id,
        ap.payment_method,
@@ -168,7 +167,16 @@ async function lockPaymentContextByAppointmentId(appointmentId, db = defaultDb) 
      JOIN public.users du ON d.user_id = du.id
      LEFT JOIN public.patients p ON a.patient_id = p.id
      LEFT JOIN public.users pu ON p.user_id = pu.id
-     WHERE ap.appointment_id = $1
+     WHERE ap.appointment_id = $1`;
+
+async function findPaymentContextByAppointmentId(appointmentId, db = defaultDb) {
+  const res = await db.query(PAYMENT_CONTEXT_BY_APPOINTMENT_SELECT, [appointmentId]);
+  return res.rows[0] || null;
+}
+
+async function lockPaymentContextByAppointmentId(appointmentId, db = defaultDb) {
+  const res = await db.query(
+    `${PAYMENT_CONTEXT_BY_APPOINTMENT_SELECT}
      FOR UPDATE OF ap, a`,
     [appointmentId]
   );
@@ -291,8 +299,55 @@ async function findPaymentTransactionByProviderEventId(providerEventId, db = def
   return res.rows[0] || null;
 }
 
-async function listPaymentsForPatientUser(userId, db = defaultDb) {
+async function getPatientPaymentSummary(userId, db = defaultDb) {
   const res = await db.query(
+    `SELECT
+       COALESCE(
+         SUM(CASE WHEN ap.status = 'paid' THEN ap.amount ELSE 0 END),
+         0
+       )::numeric(12,2)::float8 AS paid_total,
+       COALESCE(
+         SUM(
+           CASE
+             WHEN ap.status IN ('pending', 'submitted') AND a.status <> 'cancelled'
+             THEN ap.amount
+             ELSE 0
+           END
+         ),
+         0
+       )::numeric(12,2)::float8 AS pending_total,
+       COALESCE(
+         SUM(CASE WHEN ap.status = 'refunded' THEN ap.amount ELSE 0 END),
+         0
+       )::numeric(12,2)::float8 AS refunded_total,
+       COUNT(*)::int AS total_records
+     FROM public.appointment_payments ap
+     JOIN public.appointments a ON ap.appointment_id = a.id
+     JOIN public.patients p ON a.patient_id = p.id
+     WHERE p.user_id = $1`,
+    [userId]
+  );
+  return (
+    res.rows[0] || {
+      paid_total: 0,
+      pending_total: 0,
+      refunded_total: 0,
+      total_records: 0,
+    }
+  );
+}
+
+async function listPaymentsForPatientUser(userId, optionsOrDb, maybeDb = defaultDb) {
+  const { limit, offset, db, withMeta } = resolveBoundedPagination(
+    optionsOrDb,
+    maybeDb || defaultDb,
+    {
+      defaultLimit: 100,
+      maxLimit: 200,
+    }
+  );
+  const targetDb = db || defaultDb;
+  const rowsPromise = targetDb.query(
     `SELECT
        ap.id AS payment_id,
        a.id AS appointment_id,
@@ -326,10 +381,27 @@ async function listPaymentsForPatientUser(userId, db = defaultDb) {
      JOIN public.users du ON d.user_id = du.id
      LEFT JOIN public.specializations s ON d.specialization_id = s.id
      WHERE p.user_id = $1
-     ORDER BY a.appointment_date DESC, a.appointment_time DESC, ap.id DESC`,
+     ORDER BY a.appointment_date DESC, a.appointment_time DESC, ap.id DESC
+     LIMIT $2 OFFSET $3`,
+    [userId, limit, offset]
+  );
+
+  if (!withMeta) {
+    const res = await rowsPromise;
+    return res.rows;
+  }
+
+  const countPromise = targetDb.query(
+    `SELECT COUNT(*)::int AS total
+     FROM public.appointment_payments ap
+     JOIN public.appointments a ON ap.appointment_id = a.id
+     JOIN public.patients p ON a.patient_id = p.id
+     WHERE p.user_id = $1`,
     [userId]
   );
-  return res.rows;
+
+  const [res, countRes] = await Promise.all([rowsPromise, countPromise]);
+  return buildPaginatedResult("payments", res.rows, countRes.rows[0]?.total, { limit, offset });
 }
 
 async function getDoctorPaymentsDashboard(
@@ -558,8 +630,17 @@ async function listAdminPayments(
   };
 }
 
-async function listTransactionHistoryForAppointment(appointmentId, db = defaultDb) {
-  const res = await db.query(
+async function listTransactionHistoryForAppointment(appointmentId, optionsOrDb, maybeDb = defaultDb) {
+  const { limit, offset, db, withMeta } = resolveBoundedPagination(
+    optionsOrDb,
+    maybeDb || defaultDb,
+    {
+      defaultLimit: 100,
+      maxLimit: 200,
+    }
+  );
+  const targetDb = db || defaultDb;
+  const rowsPromise = targetDb.query(
     `SELECT
        pt.id,
        pt.appointment_payment_id,
@@ -579,22 +660,41 @@ async function listTransactionHistoryForAppointment(appointmentId, db = defaultD
      FROM public.payment_transactions pt
      LEFT JOIN public.users u ON pt.actor_user_id = u.id
      WHERE pt.appointment_id = $1
-     ORDER BY pt.created_at DESC, pt.id DESC`,
+     ORDER BY pt.created_at DESC, pt.id DESC
+     LIMIT $2 OFFSET $3`,
+    [appointmentId, limit, offset]
+  );
+
+  if (!withMeta) {
+    const res = await rowsPromise;
+    return res.rows;
+  }
+
+  const countPromise = targetDb.query(
+    `SELECT COUNT(*)::int AS total
+     FROM public.payment_transactions pt
+     WHERE pt.appointment_id = $1`,
     [appointmentId]
   );
-  return res.rows;
+  const [res, countRes] = await Promise.all([rowsPromise, countPromise]);
+  return buildPaginatedResult("transactions", res.rows, countRes.rows[0]?.total, {
+    limit,
+    offset,
+  });
 }
 
 module.exports = {
   findDoctorPaymentMethodByMethod,
   createAppointmentPayment,
   insertPaymentTransaction,
+  findPaymentContextByAppointmentId,
   lockPaymentContextByAppointmentId,
   lockAppointmentWithoutPaymentContext,
   markCashPaymentPaid,
   updatePaymentFromVerifiedWebhook,
   cancelPendingPaymentByAppointmentId,
   findPaymentTransactionByProviderEventId,
+  getPatientPaymentSummary,
   listPaymentsForPatientUser,
   getDoctorPaymentsDashboard,
   listAdminPayments,

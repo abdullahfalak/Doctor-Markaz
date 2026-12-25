@@ -1,5 +1,6 @@
 const paymentService = require("../services/paymentService");
-const { parsePositiveId } = require("../middleware/validationMiddleware");
+const { MAX_PG_INT4, parsePositiveId } = require("../middleware/validationMiddleware");
+const { parsePaginationParams } = require("../utils/clinicalHelpers");
 
 async function getPaymentConfig(req, res, next) {
   try {
@@ -12,7 +13,8 @@ async function getPaymentConfig(req, res, next) {
 
 async function getMyPayments(req, res, next) {
   try {
-    const data = await paymentService.getPatientPayments(req.user.id);
+    const pagination = parsePaginationParams(req.query, { defaultLimit: 100, maxLimit: 200 });
+    const data = await paymentService.getPatientPayments(req.user.id, pagination);
     return res.json({ success: true, ...data });
   } catch (error) {
     return next(error);
@@ -21,7 +23,7 @@ async function getMyPayments(req, res, next) {
 
 async function initiateOnlinePayment(req, res, next) {
   try {
-    const appointmentId = parsePositiveId(req.body?.appointment_id);
+    const appointmentId = parsePositiveId(req.body?.appointment_id, { max: MAX_PG_INT4 });
     if (!appointmentId) {
       return res.status(400).json({ success: false, message: "Valid appointment_id is required." });
     }
@@ -62,14 +64,16 @@ async function handleWebhook(req, res, next) {
 
 async function getAppointmentTransactionHistory(req, res, next) {
   try {
-    const appointmentId = parsePositiveId(req.params.appointmentId);
+    const appointmentId = parsePositiveId(req.params.appointmentId, { max: MAX_PG_INT4 });
     if (!appointmentId) {
       return res.status(400).json({ success: false, message: "Invalid appointment ID." });
     }
+    const pagination = parsePaginationParams(req.query, { defaultLimit: 100, maxLimit: 200 });
     const history = await paymentService.getAppointmentTransactionHistory({
       actorUserId: req.user.id,
       actorRole: req.user.role,
       appointmentId,
+      pagination,
     });
     return res.json({ success: true, ...history });
   } catch (error) {
@@ -105,7 +109,7 @@ async function getDoctorPayments(req, res, next) {
 
 async function markDoctorCashPaid(req, res, next) {
   try {
-    const appointmentId = parsePositiveId(req.params.appointmentId);
+    const appointmentId = parsePositiveId(req.params.appointmentId, { max: MAX_PG_INT4 });
     if (!appointmentId) {
       return res.status(400).json({ success: false, message: "Invalid appointment ID." });
     }
@@ -137,7 +141,7 @@ async function listAdminPayments(req, res, next) {
 
 async function markAdminCashPaid(req, res, next) {
   try {
-    const appointmentId = parsePositiveId(req.params.appointmentId);
+    const appointmentId = parsePositiveId(req.params.appointmentId, { max: MAX_PG_INT4 });
     if (!appointmentId) {
       return res.status(400).json({ success: false, message: "Invalid appointment ID." });
     }

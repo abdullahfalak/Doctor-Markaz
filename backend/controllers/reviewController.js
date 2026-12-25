@@ -1,13 +1,15 @@
 const reviewService = require("../services/reviewService");
-const { parsePositiveId } = require("../middleware/validationMiddleware");
+const { MAX_PG_INT4, parsePositiveId } = require("../middleware/validationMiddleware");
+const { parsePaginationParams } = require("../utils/clinicalHelpers");
 
 async function getDoctorReviews(req, res, next) {
   try {
-    const doctorId = parsePositiveId(req.params.id);
+    const doctorId = parsePositiveId(req.params.id, { max: MAX_PG_INT4 });
     if (!doctorId) {
       return res.status(400).json({ success: false, message: "Invalid doctor ID." });
     }
-    const data = await reviewService.getDoctorReviews(doctorId);
+    const pagination = parsePaginationParams(req.query, { defaultLimit: 50, maxLimit: 100 });
+    const data = await reviewService.getDoctorReviews(doctorId, pagination);
     return res.json({
       success: true,
       ...data,
@@ -19,7 +21,7 @@ async function getDoctorReviews(req, res, next) {
 
 async function submitReview(req, res, next) {
   try {
-    const appointmentId = parsePositiveId(req.params.appointmentId);
+    const appointmentId = parsePositiveId(req.params.appointmentId, { max: MAX_PG_INT4 });
     if (!appointmentId) {
       return res.status(400).json({ success: false, message: "Invalid appointment ID." });
     }
@@ -41,7 +43,7 @@ async function submitReview(req, res, next) {
 
 async function getAppointmentReview(req, res, next) {
   try {
-    const appointmentId = parsePositiveId(req.params.appointmentId);
+    const appointmentId = parsePositiveId(req.params.appointmentId, { max: MAX_PG_INT4 });
     if (!appointmentId) {
       return res.status(400).json({ success: false, message: "Invalid appointment ID." });
     }

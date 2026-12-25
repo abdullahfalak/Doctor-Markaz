@@ -1,4 +1,5 @@
 const defaultDb = require("../config/db");
+const { resolveBoundedPagination, buildPaginatedResult } = require("../middleware/validationMiddleware");
 const { LEGACY_NON_PESHAWAR_AREAS } = require("../utils/locationUtils");
 
 const PKT_TODAY_SQL = "(CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Karachi')::date";
@@ -75,8 +76,17 @@ async function queryPublicDoctorsWithFallback(buildSql, values = [], db = defaul
   }
 }
 
-async function listPublicApproved(db = defaultDb) {
-  return queryPublicDoctorsWithFallback(
+async function listPublicApproved(optionsOrDb, maybeDb = defaultDb) {
+  const { limit, offset, db, withMeta } = resolveBoundedPagination(
+    optionsOrDb,
+    maybeDb || defaultDb,
+    {
+      defaultLimit: 100,
+      maxLimit: 200,
+    }
+  );
+  const targetDb = db || defaultDb;
+  const rowsPromise = queryPublicDoctorsWithFallback(
     (includeLive) => `
       SELECT
 ${PUBLIC_DOCTOR_BASE_SELECT}${includeLive ? PUBLIC_DOCTOR_LIVE_EXTRA_SELECT : ""}
@@ -85,13 +95,41 @@ ${includeLive ? PUBLIC_DOCTOR_LIVE_JOINS : PUBLIC_DOCTOR_BASE_JOINS}
         AND COALESCE(doctors.verification_status, 'approved') = 'approved'
         AND (areas.name IS NULL OR LOWER(TRIM(areas.name)) <> ALL($1::text[]))
       ORDER BY doctors.id DESC
+      LIMIT $2 OFFSET $3
     `,
-    [LEGACY_NON_PESHAWAR_AREAS],
-    db
+    [LEGACY_NON_PESHAWAR_AREAS, limit, offset],
+    targetDb
   );
+
+  if (!withMeta) {
+    return rowsPromise;
+  }
+
+  const countPromise = targetDb.query(
+    `SELECT COUNT(*)::int AS total
+     FROM doctors
+     JOIN users ON doctors.user_id = users.id
+     LEFT JOIN areas ON doctors.area_id = areas.id
+     WHERE doctors.is_verified = TRUE
+       AND COALESCE(doctors.verification_status, 'approved') = 'approved'
+       AND (areas.name IS NULL OR LOWER(TRIM(areas.name)) <> ALL($1::text[]))`,
+    [LEGACY_NON_PESHAWAR_AREAS]
+  );
+
+  const [rows, countRes] = await Promise.all([rowsPromise, countPromise]);
+  return buildPaginatedResult("doctors", rows, countRes.rows[0]?.total, { limit, offset });
 }
 
-async function searchPublicApproved({ area, specialization, name }, db = defaultDb) {
+async function searchPublicApproved(
+  { area, specialization, name, limit, offset, withMeta } = {},
+  db = defaultDb
+) {
+  const { limit: safeLimit, offset: safeOffset } = resolveBoundedPagination(
+    { limit, offset },
+    db,
+    { defaultLimit: 100, maxLimit: 200 }
+  );
+  const targetDb = db || defaultDb;
   const values = [LEGACY_NON_PESHAWAR_AREAS];
   let filterSql = "";
 
@@ -110,7 +148,12 @@ async function searchPublicApproved({ area, specialization, name }, db = default
     filterSql += ` AND specializations.name = $${values.length}`;
   }
 
-  return queryPublicDoctorsWithFallback(
+  const countValues = [...values];
+  values.push(safeLimit, safeOffset);
+  const limitParam = values.length - 1;
+  const offsetParam = values.length;
+
+  const rowsPromise = queryPublicDoctorsWithFallback(
     (includeLive) => `
       SELECT
 ${PUBLIC_DOCTOR_BASE_SELECT}${includeLive ? PUBLIC_DOCTOR_LIVE_EXTRA_SELECT : ""}
@@ -119,10 +162,30 @@ ${includeLive ? PUBLIC_DOCTOR_LIVE_JOINS : PUBLIC_DOCTOR_BASE_JOINS}
         AND COALESCE(doctors.verification_status, 'approved') = 'approved'
         AND (areas.name IS NULL OR LOWER(TRIM(areas.name)) <> ALL($1::text[]))${filterSql}
       ORDER BY doctors.id DESC
+      LIMIT $${limitParam} OFFSET $${offsetParam}
     `,
     values,
-    db
+    targetDb
   );
+
+  if (!withMeta) {
+    return rowsPromise;
+  }
+
+  const countPromise = targetDb.query(
+    `SELECT COUNT(*)::int AS total
+${PUBLIC_DOCTOR_BASE_JOINS}
+     WHERE doctors.is_verified = TRUE
+       AND COALESCE(doctors.verification_status, 'approved') = 'approved'
+       AND (areas.name IS NULL OR LOWER(TRIM(areas.name)) <> ALL($1::text[]))${filterSql}`,
+    countValues
+  );
+
+  const [rows, countRes] = await Promise.all([rowsPromise, countPromise]);
+  return buildPaginatedResult("doctors", rows, countRes.rows[0]?.total, {
+    limit: safeLimit,
+    offset: safeOffset,
+  });
 }
 
 async function findPublicApprovedById(doctorId, db = defaultDb) {
@@ -539,8 +602,18 @@ async function countStats(db = defaultDb) {
   };
 }
 
-async function listAdminDoctors(db = defaultDb) {
-  const res = await db.query(`
+async function listAdminDoctors(optionsOrDb, maybeDb = defaultDb) {
+  const { limit, offset, db, withMeta } = resolveBoundedPagination(
+    optionsOrDb,
+    maybeDb || defaultDb,
+    {
+      defaultLimit: 100,
+      maxLimit: 200,
+    }
+  );
+  const targetDb = db || defaultDb;
+  const rowsPromise = targetDb.query(
+    `
     SELECT
       doctors.id,
       doctors.user_id,
@@ -570,8 +643,23 @@ async function listAdminDoctors(db = defaultDb) {
     LEFT JOIN areas
       ON doctors.area_id = areas.id
     ORDER BY doctors.id DESC
-  `);
-  return res.rows;
+    LIMIT $1 OFFSET $2
+  `,
+    [limit, offset]
+  );
+
+  if (!withMeta) {
+    const res = await rowsPromise;
+    return res.rows;
+  }
+
+  const countPromise = targetDb.query(
+    `SELECT COUNT(*)::int AS total
+     FROM doctors
+     JOIN users ON doctors.user_id = users.id`
+  );
+  const [res, countRes] = await Promise.all([rowsPromise, countPromise]);
+  return buildPaginatedResult("doctors", res.rows, countRes.rows[0]?.total, { limit, offset });
 }
 
 async function createAdminDoctor(fields, db = defaultDb) {

@@ -1,6 +1,7 @@
 const fs = require("fs");
 const path = require("path");
 const crypto = require("crypto");
+const { AppError } = require("../utils/responseUtils");
 
 /**
  * Maximum verification file upload size (4 MB) to stay safely under Vercel serverless body limits.
@@ -38,6 +39,65 @@ const LOCAL_PRIVATE_VERIFICATION_DIR = path.join(
   "private_uploads",
   "verification"
 );
+
+const LOCAL_PRIVATE_MEDICAL_DIR = path.join(
+  __dirname,
+  "..",
+  "private_uploads",
+  "medical_records"
+);
+
+const ALLOWED_PRIVATE_FOLDERS = Object.freeze({
+  verification: "doctor-markaz/private-verification",
+  medical_record: "doctor-markaz/private-medical-records",
+});
+
+const SAFE_PRIVATE_RESPONSE_MIMES = new Set([
+  "application/pdf",
+  "image/jpeg",
+  "image/png",
+  "image/webp",
+]);
+
+/**
+ * Normalize and send a private document buffer with response-boundary filename
+ * sanitization and `Content-Security-Policy: sandbox` so inline PDFs or images
+ * cannot execute scripts under the API origin.
+ */
+function sendPrivateFileResponse(
+  res,
+  { buffer, mimeType, originalFilename, defaultFilename = "document" }
+) {
+  const normalizedMime = String(mimeType || "").trim().toLowerCase();
+  const safeMime = SAFE_PRIVATE_RESPONSE_MIMES.has(normalizedMime)
+    ? normalizedMime
+    : "application/octet-stream";
+
+  const leaf = String(originalFilename || defaultFilename).split(/[\\/]/).pop() || defaultFilename;
+  const cleanedRaw = leaf
+    .replace(/[\x00-\x1f\x7f"\\;]/g, "_")
+    .replace(/^\.+/, "")
+    .trim();
+  const asciiFallback =
+    cleanedRaw.replace(/[^a-zA-Z0-9._-]/g, "_").replace(/^\.+/, "").slice(0, 120) ||
+    defaultFilename;
+  const encodedUtf8 = encodeURIComponent(cleanedRaw.slice(0, 120) || asciiFallback);
+
+  res.setHeader("Content-Type", safeMime);
+  res.setHeader("Content-Security-Policy", "sandbox");
+  res.setHeader(
+    "Content-Disposition",
+    `inline; filename="${asciiFallback}"; filename*=UTF-8''${encodedUtf8}`
+  );
+  res.setHeader("Cache-Control", "private, no-store, max-age=0");
+  res.setHeader("X-Content-Type-Options", "nosniff");
+  return res.send(buffer);
+}
+
+const PRIVATE_BUCKET_DIRS = Object.freeze({
+  verification: LOCAL_PRIVATE_VERIFICATION_DIR,
+  medical_record: LOCAL_PRIVATE_MEDICAL_DIR,
+});
 
 /**
  * Inspect raw binary header bytes to detect genuine PDF, JPEG, PNG, or WEBP signatures.
@@ -90,14 +150,23 @@ function detectMagicMime(buffer) {
 }
 
 function sanitizeDisplayFilename(rawName, fallbackExt) {
-  const base = path.basename(String(rawName || "document")).replace(/[^a-zA-Z0-9._-]/g, "_");
+  const leaf = String(rawName || "document").split(/[\\/]/).pop() || "document";
+  const base = path
+    .basename(leaf)
+    .replace(/^\.+/, "")
+    .replace(/[^a-zA-Z0-9._-]/g, "_");
   return base.slice(0, 120) || `document${fallbackExt}`;
 }
 
 /**
- * Validate uploaded verification document: size, extension, client MIME, and magic bytes.
+ * Validate uploaded private document: size, extension, client MIME, and magic bytes.
+ * Supports configurable error status codes so verification endpoints keep 400
+ * while medical-record uploads can return 413/415.
  */
-function validateUploadedVerificationFile(file) {
+function validateUploadedVerificationFile(
+  file,
+  { oversizedStatus = 400, unsupportedMediaStatus = 400 } = {}
+) {
   if (!file || !Buffer.isBuffer(file.buffer) || file.size <= 0) {
     return { ok: false, status: 400, message: "Please select a valid document file." };
   }
@@ -105,7 +174,7 @@ function validateUploadedVerificationFile(file) {
   if (file.size > MAX_VERIFICATION_FILE_BYTES) {
     return {
       ok: false,
-      status: 400,
+      status: oversizedStatus,
       message: "File exceeds the 4 MB maximum size limit.",
     };
   }
@@ -115,7 +184,7 @@ function validateUploadedVerificationFile(file) {
   if (!expectedMimeFromExt) {
     return {
       ok: false,
-      status: 400,
+      status: unsupportedMediaStatus,
       message: "Only PDF, JPG, JPEG, PNG, and WEBP files are allowed.",
     };
   }
@@ -124,7 +193,7 @@ function validateUploadedVerificationFile(file) {
   if (declaredMime !== expectedMimeFromExt) {
     return {
       ok: false,
-      status: 400,
+      status: unsupportedMediaStatus,
       message: "File MIME type does not match its file extension.",
     };
   }
@@ -133,7 +202,7 @@ function validateUploadedVerificationFile(file) {
   if (!detectedMime || detectedMime !== expectedMimeFromExt) {
     return {
       ok: false,
-      status: 400,
+      status: unsupportedMediaStatus,
       message:
         "Uploaded file content failed security verification (invalid PDF/image signature).",
     };
@@ -152,46 +221,63 @@ function validateUploadedVerificationFile(file) {
 }
 
 /**
- * Persist a verification document strictly in private storage.
+ * Persist a private document strictly inside an allowlisted private storage bucket.
  * Never falls back to public `/uploads` or public unsigned Cloudinary assets.
  */
-async function storePrivateVerificationFile({
+async function storePrivateDocumentFile({
   file,
   validatedFile,
-  doctorId,
+  ownerId,
+  bucket = "verification",
+  filePrefix,
   isProduction,
   hasCloudinary,
   cloudinary,
-  localDir = LOCAL_PRIVATE_VERIFICATION_DIR,
+  localDir,
 }) {
+  const cloudinaryFolder = ALLOWED_PRIVATE_FOLDERS[bucket];
+  const resolvedLocalDir = localDir || PRIVATE_BUCKET_DIRS[bucket];
+  if (!cloudinaryFolder || !resolvedLocalDir) {
+    const err = new Error("Unsupported private storage bucket.");
+    err.statusCode = 500;
+    throw err;
+  }
+
+  const parsedOwnerId = Number(ownerId);
+  if (!Number.isInteger(parsedOwnerId) || parsedOwnerId <= 0) {
+    const err = new Error("Invalid private document owner identifier.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const resolvedPrefix =
+    filePrefix || (bucket === "medical_record" ? "rec" : "doc");
   const randomToken = crypto.randomUUID();
+  const objectBaseName = `${resolvedPrefix}-${parsedOwnerId}-${randomToken}`;
 
   if (isProduction || process.env.FORCE_CLOUDINARY_PRIVATE === "true") {
     if (!hasCloudinary || !cloudinary) {
-      const err = new Error(
+      throw new AppError(
+        503,
         "Private document storage is temporarily unavailable because Cloudinary credentials are not configured."
       );
-      err.statusCode = 503;
-      throw err;
     }
 
     if (
       validatedFile.canonicalMime === "application/pdf" &&
       process.env.CLOUDINARY_ALLOW_PRIVATE_PDF !== "true"
     ) {
-      const err = new Error(
+      throw new AppError(
+        503,
         "Private PDF uploads are disabled in production until Cloudinary PDF delivery is verified for this account. Please upload JPG, PNG, or WEBP images instead."
       );
-      err.statusCode = 503;
-      throw err;
     }
 
-    const publicId = `doc-${doctorId}-${randomToken}`;
     const uploadResult = await new Promise((resolve, reject) => {
       const stream = cloudinary.uploader.upload_stream(
         {
-          folder: "doctor-markaz/private-verification",
-          public_id: publicId,
+          folder: cloudinaryFolder,
+          public_id: objectBaseName,
           type: "authenticated",
           resource_type: validatedFile.resourceType,
           use_filename: false,
@@ -214,9 +300,9 @@ async function storePrivateVerificationFile({
   }
 
   // Local development: store strictly outside Express `/uploads` public directory.
-  await fs.promises.mkdir(localDir, { recursive: true });
-  const safeKey = `doc-${doctorId}-${randomToken}${validatedFile.canonicalExt}`;
-  const fullPath = path.join(localDir, safeKey);
+  await fs.promises.mkdir(resolvedLocalDir, { recursive: true });
+  const safeKey = `${objectBaseName}${validatedFile.canonicalExt}`;
+  const fullPath = path.join(resolvedLocalDir, safeKey);
   await fs.promises.writeFile(fullPath, file.buffer, { flag: "wx", mode: 0o600 });
 
   return {
@@ -227,44 +313,116 @@ async function storePrivateVerificationFile({
 }
 
 /**
- * Stream/read an authorized verification document for an owning doctor or admin.
+ * Persist a doctor verification document strictly in private verification storage.
+ */
+async function storePrivateVerificationFile({
+  file,
+  validatedFile,
+  doctorId,
+  isProduction,
+  hasCloudinary,
+  cloudinary,
+  localDir = LOCAL_PRIVATE_VERIFICATION_DIR,
+}) {
+  return storePrivateDocumentFile({
+    file,
+    validatedFile,
+    ownerId: doctorId,
+    bucket: "verification",
+    filePrefix: "doc",
+    isProduction,
+    hasCloudinary,
+    cloudinary,
+    localDir,
+  });
+}
+
+function resolveValidatedLocalFilePath(storageKey, localDir) {
+  if (
+    typeof storageKey !== "string" ||
+    !storageKey ||
+    storageKey.includes("..") ||
+    storageKey.includes("/") ||
+    storageKey.includes("\\")
+  ) {
+    const err = new Error("Invalid file storage key.");
+    err.statusCode = 400;
+    throw err;
+  }
+
+  const resolvedDir = path.resolve(localDir);
+  const resolvedFile = path.resolve(resolvedDir, storageKey);
+  if (!resolvedFile.startsWith(resolvedDir + path.sep)) {
+    const err = new Error("Invalid file storage path.");
+    err.statusCode = 400;
+    throw err;
+  }
+  return resolvedFile;
+}
+
+/**
+ * Best-effort cleanup of a newly uploaded private file if the surrounding transaction fails.
+ */
+async function deleteStoredPrivateFile({
+  doc,
+  hasCloudinary,
+  cloudinary,
+  bucket = "verification",
+  localDir,
+}) {
+  if (!doc || !doc.storage_key) return;
+  const resolvedLocalDir = localDir || PRIVATE_BUCKET_DIRS[bucket] || LOCAL_PRIVATE_VERIFICATION_DIR;
+
+  if (doc.storage_provider === "local_private") {
+    try {
+      const target = resolveValidatedLocalFilePath(doc.storage_key, resolvedLocalDir);
+      await fs.promises.unlink(target);
+    } catch {
+      // Ignore missing files or invalid keys during rollback cleanup
+    }
+    return;
+  }
+
+  if (doc.storage_provider === "cloudinary_auth" && hasCloudinary && cloudinary?.uploader?.destroy) {
+    try {
+      await cloudinary.uploader.destroy(doc.storage_key, {
+        resource_type: doc.resource_type || "image",
+        type: "authenticated",
+        invalidate: true,
+      });
+    } catch {
+      // Best-effort orphan cleanup
+    }
+  }
+}
+
+/**
+ * Stream/read an authorized private document for an owning/authorized actor.
  * Rejects any path traversal attempts and never exposes raw storage keys externally.
  */
 async function readPrivateVerificationFileBuffer({
   doc,
   hasCloudinary,
   cloudinary,
-  localDir = LOCAL_PRIVATE_VERIFICATION_DIR,
+  bucket = "verification",
+  localDir,
 }) {
   if (!doc || typeof doc.storage_key !== "string" || !doc.storage_key) {
-    const err = new Error("Verification file record is invalid.");
+    const err = new Error("Document file record is invalid.");
     err.statusCode = 404;
     throw err;
   }
 
-  if (doc.storage_provider === "local_private") {
-    if (
-      doc.storage_key.includes("..") ||
-      doc.storage_key.includes("/") ||
-      doc.storage_key.includes("\\")
-    ) {
-      const err = new Error("Invalid file storage key.");
-      err.statusCode = 400;
-      throw err;
-    }
+  const resolvedBaseDir =
+    localDir || PRIVATE_BUCKET_DIRS[bucket] || LOCAL_PRIVATE_VERIFICATION_DIR;
 
-    const resolvedDir = path.resolve(localDir);
-    const resolvedFile = path.resolve(resolvedDir, doc.storage_key);
-    if (!resolvedFile.startsWith(resolvedDir + path.sep)) {
-      const err = new Error("Invalid file storage path.");
-      err.statusCode = 400;
-      throw err;
-    }
+  if (doc.storage_provider === "local_private") {
+    const resolvedFile = resolveValidatedLocalFilePath(doc.storage_key, resolvedBaseDir);
 
     try {
       return await fs.promises.readFile(resolvedFile);
     } catch {
-      const err = new Error("Verification file not found on disk.");
+      const err = new Error("Document file not found on disk.");
       err.statusCode = 404;
       throw err;
     }
@@ -272,9 +430,7 @@ async function readPrivateVerificationFileBuffer({
 
   if (doc.storage_provider === "cloudinary_auth") {
     if (!hasCloudinary || !cloudinary) {
-      const err = new Error("Private document storage is unavailable.");
-      err.statusCode = 503;
-      throw err;
+      throw new AppError(503, "Private document storage is unavailable.");
     }
 
     const ext = MIME_TO_CANONICAL_EXT[doc.mime_type]?.replace(".", "") || "jpg";
@@ -291,9 +447,7 @@ async function readPrivateVerificationFileBuffer({
 
     const upstream = await fetch(signedUrl);
     if (!upstream.ok) {
-      const err = new Error("Failed to fetch private verification file from storage.");
-      err.statusCode = 502;
-      throw err;
+      throw new AppError(502, "Failed to fetch private document from storage.");
     }
 
     const arrayBuf = await upstream.arrayBuffer();
@@ -308,9 +462,16 @@ async function readPrivateVerificationFileBuffer({
 module.exports = {
   MAX_VERIFICATION_FILE_BYTES,
   ALLOWED_DOCUMENT_TYPES,
+  ALLOWED_PRIVATE_FOLDERS,
   LOCAL_PRIVATE_VERIFICATION_DIR,
+  LOCAL_PRIVATE_MEDICAL_DIR,
   detectMagicMime,
   validateUploadedVerificationFile,
+  validateUploadedPrivateDocumentFile: validateUploadedVerificationFile,
+  storePrivateDocumentFile,
   storePrivateVerificationFile,
+  deleteStoredPrivateFile,
   readPrivateVerificationFileBuffer,
+  readPrivateDocumentFileBuffer: readPrivateVerificationFileBuffer,
+  sendPrivateFileResponse,
 };

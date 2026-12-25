@@ -1,5 +1,5 @@
 const guestService = require("../services/guestService");
-const { parsePositiveId } = require("../middleware/validationMiddleware");
+const { MAX_PG_INT4, parsePositiveId } = require("../middleware/validationMiddleware");
 
 function requestOtp(req, res, next) {
   try {
@@ -19,7 +19,7 @@ function verifyOtp(req, res) {
 
 async function getDoctorPaymentMethods(req, res, next) {
   try {
-    const doctorId = parsePositiveId(req.params.doctorId);
+    const doctorId = parsePositiveId(req.params.doctorId, { max: MAX_PG_INT4 });
     if (!doctorId) {
       return res.status(400).json({
         success: false,

@@ -1,7 +1,17 @@
 const defaultDb = require("../config/db");
+const { resolveBoundedPagination, buildPaginatedResult } = require("../middleware/validationMiddleware");
 
-async function listByDoctorId(doctorId, db = defaultDb) {
-  const res = await db.query(
+async function listByDoctorId(doctorId, optionsOrDb, maybeDb = defaultDb) {
+  const { limit, offset, db, withMeta } = resolveBoundedPagination(
+    optionsOrDb,
+    maybeDb || defaultDb,
+    {
+      defaultLimit: 50,
+      maxLimit: 100,
+    }
+  );
+  const targetDb = db || defaultDb;
+  const rowsPromise = targetDb.query(
     `SELECT
        r.id,
        r.rating,
@@ -12,10 +22,18 @@ async function listByDoctorId(doctorId, db = defaultDb) {
      JOIN patients p ON r.patient_id = p.id
      JOIN users u ON p.user_id = u.id
      WHERE r.doctor_id = $1
-     ORDER BY r.created_at DESC`,
-    [doctorId]
+     ORDER BY r.created_at DESC, r.id DESC
+     LIMIT $2 OFFSET $3`,
+    [doctorId, limit, offset]
   );
-  return res.rows;
+
+  if (!withMeta) {
+    const res = await rowsPromise;
+    return res.rows;
+  }
+
+  const [res, total] = await Promise.all([rowsPromise, countByDoctorId(doctorId, targetDb)]);
+  return buildPaginatedResult("reviews", res.rows, total, { limit, offset });
 }
 
 async function getDoctorReviewSummary(doctorId, db = defaultDb) {

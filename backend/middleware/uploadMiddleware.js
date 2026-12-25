@@ -68,8 +68,42 @@ function uploadSingleVerificationDocument(req, res, next) {
   });
 }
 
+/**
+ * Optional single private file upload middleware for patient medical records.
+ * Supports JSON requests (note-only records) and multipart/form-data (file + metadata).
+ * Returns HTTP 413 when an uploaded file exceeds MAX_VERIFICATION_FILE_BYTES (4 MB).
+ */
+function uploadSingleMedicalRecordFile(req, res, next) {
+  const contentType = String(req.headers["content-type"] || "").toLowerCase();
+  if (!contentType.startsWith("multipart/form-data")) {
+    return next();
+  }
+
+  const handler = verificationDocUpload.fields([
+    { name: "file", maxCount: 1 },
+    { name: "document", maxCount: 1 },
+  ]);
+  handler(req, res, (err) => {
+    if (err) {
+      if (err.code === "LIMIT_FILE_SIZE") {
+        return res.status(413).json({
+          success: false,
+          message: "Medical record file size exceeds the 4 MB maximum upload limit.",
+        });
+      }
+      return res.status(400).json({
+        success: false,
+        message: err.message || "Invalid medical record upload request.",
+      });
+    }
+    req.file = req.files?.file?.[0] || req.files?.document?.[0] || null;
+    next();
+  });
+}
+
 module.exports = {
   guardCloudinaryConfigured,
   uploadSingleProfileImage,
   uploadSingleVerificationDocument,
+  uploadSingleMedicalRecordFile,
 };

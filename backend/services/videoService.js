@@ -368,6 +368,14 @@ async function loadVideoAppointmentForActor(appointmentId, user) {
   return appt;
 }
 
+function assertApprovedDoctorForAppointment(appt) {
+  if (!appt.doctor_is_verified || appt.doctor_verification_status !== "approved") {
+    throw new AppError(403, "Doctor PMDC verification is not currently active.", {
+      code: "DOCTOR_NOT_VERIFIED",
+    });
+  }
+}
+
 function validateEligibleVideoAppointment(appt) {
   if (appt.consultation_mode !== CONSULTATION_MODES.ONLINE_VIDEO) {
     return {
@@ -501,11 +509,7 @@ async function getVideoSession({ appointmentId, user }) {
 
   const appt = await loadVideoAppointmentForActor(appointmentId, user);
 
-  if (!appt.doctor_is_verified || appt.doctor_verification_status !== "approved") {
-    throw new AppError(403, "Doctor PMDC verification is not currently active.", {
-      code: "DOCTOR_NOT_VERIFIED",
-    });
-  }
+  assertApprovedDoctorForAppointment(appt);
 
   const eligible = validateEligibleVideoAppointment(appt);
   if (!eligible.ok) {
@@ -556,9 +560,7 @@ async function enterPatientWaitingRoom({ appointmentId, user }) {
   }
 
   const appt = await loadVideoAppointmentForActor(appointmentId, user);
-  if (!appt.doctor_is_verified || appt.doctor_verification_status !== "approved") {
-    throw new AppError(403, "Doctor PMDC verification is not currently active.");
-  }
+  assertApprovedDoctorForAppointment(appt);
 
   const eligible = validateEligibleVideoAppointment(appt);
   if (!eligible.ok) {
@@ -610,11 +612,7 @@ async function startVideoConsultation({ appointmentId, user }) {
   }
 
   const appt = await loadVideoAppointmentForActor(appointmentId, user);
-  if (!appt.doctor_is_verified || appt.doctor_verification_status !== "approved") {
-    throw new AppError(403, "Doctor PMDC verification is not currently active.", {
-      code: "DOCTOR_NOT_VERIFIED",
-    });
-  }
+  assertApprovedDoctorForAppointment(appt);
 
   const eligible = validateEligibleVideoAppointment(appt);
   if (!eligible.ok) {
@@ -677,6 +675,7 @@ async function reportVideoConnectionState({ appointmentId, user, state, reason }
   }
 
   const appt = await loadVideoAppointmentForActor(appointmentId, user);
+  assertApprovedDoctorForAppointment(appt);
   const eligible = validateEligibleVideoAppointment(appt);
   if (!eligible.ok) {
     throw new AppError(eligible.status, eligible.message, { code: eligible.code });

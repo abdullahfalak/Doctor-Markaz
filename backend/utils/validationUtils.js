@@ -632,12 +632,588 @@ function validateCashMarkPaidInput(body) {
   };
 }
 
+const ALLOWED_FAMILY_RELATIONSHIPS = new Set([
+  "spouse",
+  "child",
+  "parent",
+  "sibling",
+  "grandparent",
+  "guardian",
+  "other",
+]);
+const ALLOWED_FAMILY_GENDERS = new Set(["male", "female", "other"]);
+const ALLOWED_BLOOD_GROUPS = new Set([
+  "A+",
+  "A-",
+  "B+",
+  "B-",
+  "AB+",
+  "AB-",
+  "O+",
+  "O-",
+]);
+const ALLOWED_MEDICAL_RECORD_TYPES = new Set([
+  "lab_report",
+  "imaging",
+  "discharge_summary",
+  "prescription_scan",
+  "vaccination",
+  "vital_summary",
+  "other",
+]);
+
+function normalizeOptionalBoundedText(raw, fieldLabel, maxLen) {
+  if (raw === undefined) {
+    return { provided: false, ok: true, value: undefined };
+  }
+  if (raw === null) {
+    return { provided: true, ok: true, value: null };
+  }
+  if (typeof raw !== "string") {
+    return { ok: false, message: `${fieldLabel} must be a valid string.` };
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return { provided: true, ok: true, value: null };
+  }
+  if (trimmed.length > maxLen) {
+    return { ok: false, message: `${fieldLabel} cannot exceed ${maxLen} characters.` };
+  }
+  return { provided: true, ok: true, value: trimmed };
+}
+
+function parseOptionalBooleanInput(raw, fieldLabel) {
+  if (raw === undefined) {
+    return { provided: false, ok: true, value: undefined };
+  }
+  if (typeof raw === "boolean") {
+    return { provided: true, ok: true, value: raw };
+  }
+  if (typeof raw === "string") {
+    const normalized = raw.trim().toLowerCase();
+    if (normalized === "true") return { provided: true, ok: true, value: true };
+    if (normalized === "false") return { provided: true, ok: true, value: false };
+  }
+  return { ok: false, message: `${fieldLabel} must be a boolean.` };
+}
+
+function parseOptionalPositiveIdInput(
+  raw,
+  fieldLabel,
+  { max = Number.MAX_SAFE_INTEGER } = {}
+) {
+  if (raw === undefined) {
+    return { provided: false, ok: true, value: undefined };
+  }
+  if (raw === null || raw === "") {
+    return { provided: true, ok: true, value: null };
+  }
+  if (typeof raw === "number") {
+    if (!Number.isSafeInteger(raw) || raw <= 0 || raw > max) {
+      return { ok: false, message: `Invalid ${fieldLabel}.` };
+    }
+    return { provided: true, ok: true, value: raw };
+  }
+  if (typeof raw !== "string") {
+    return { ok: false, message: `Invalid ${fieldLabel}.` };
+  }
+  const trimmed = raw.trim();
+  if (!/^[1-9]\d*$/.test(trimmed)) {
+    return { ok: false, message: `Invalid ${fieldLabel}.` };
+  }
+  const n = Number(trimmed);
+  if (!Number.isSafeInteger(n) || n <= 0 || n > max) {
+    return { ok: false, message: `Invalid ${fieldLabel}.` };
+  }
+  return { provided: true, ok: true, value: n };
+}
+
+function validateFamilyMemberInput(body, { isUpdate = false } = {}) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return { ok: false, message: "Request body must be a valid JSON object." };
+  }
+  const payload = body;
+  const out = {};
+
+  if (!isUpdate || payload.full_name !== undefined) {
+    if (typeof payload.full_name !== "string") {
+      return { ok: false, message: "Family member full name is required." };
+    }
+    const cleanName = payload.full_name.trim();
+    if (cleanName.length < 2 || cleanName.length > 100) {
+      return {
+        ok: false,
+        message: "Family member full name must be between 2 and 100 characters.",
+      };
+    }
+    out.fullName = cleanName;
+  }
+
+  if (!isUpdate || payload.relationship !== undefined) {
+    if (typeof payload.relationship !== "string") {
+      return { ok: false, message: "Relationship is required." };
+    }
+    const rel = payload.relationship.trim().toLowerCase();
+    if (!ALLOWED_FAMILY_RELATIONSHIPS.has(rel)) {
+      return {
+        ok: false,
+        message:
+          "Invalid relationship. Allowed values: spouse, child, parent, sibling, grandparent, guardian, other.",
+      };
+    }
+    out.relationship = rel;
+  }
+
+  if (payload.date_of_birth !== undefined) {
+    if (payload.date_of_birth === null || payload.date_of_birth === "") {
+      out.dateOfBirth = null;
+    } else {
+      const dobRes = validateDateOfBirth(payload.date_of_birth, getTodayPktDateString());
+      if (!dobRes.ok) return dobRes;
+      out.dateOfBirth = dobRes.date_of_birth;
+    }
+  } else if (!isUpdate) {
+    out.dateOfBirth = null;
+  }
+
+  if (payload.gender !== undefined) {
+    if (payload.gender === null || payload.gender === "") {
+      out.gender = null;
+    } else if (typeof payload.gender !== "string") {
+      return { ok: false, message: "Gender must be male, female, or other." };
+    } else {
+      const g = payload.gender.trim().toLowerCase();
+      if (!ALLOWED_FAMILY_GENDERS.has(g)) {
+        return { ok: false, message: "Gender must be male, female, or other." };
+      }
+      out.gender = g;
+    }
+  } else if (!isUpdate) {
+    out.gender = null;
+  }
+
+  if (payload.blood_group !== undefined) {
+    if (payload.blood_group === null || payload.blood_group === "") {
+      out.bloodGroup = null;
+    } else if (typeof payload.blood_group !== "string") {
+      return { ok: false, message: "Invalid blood group." };
+    } else {
+      const bg = payload.blood_group.trim().toUpperCase();
+      if (!ALLOWED_BLOOD_GROUPS.has(bg)) {
+        return {
+          ok: false,
+          message: "Invalid blood group. Allowed values: A+, A-, B+, B-, AB+, AB-, O+, O-.",
+        };
+      }
+      out.bloodGroup = bg;
+    }
+  } else if (!isUpdate) {
+    out.bloodGroup = null;
+  }
+
+  if (payload.phone !== undefined) {
+    if (payload.phone === null || String(payload.phone).trim() === "") {
+      out.phone = null;
+    } else {
+      const phoneRes = normalizePakistaniPhone(payload.phone);
+      if (!phoneRes.ok) return phoneRes;
+      out.phone = phoneRes.phone;
+    }
+  } else if (!isUpdate) {
+    out.phone = null;
+  }
+
+  const allergiesRes = normalizeOptionalBoundedText(
+    payload.allergies_summary,
+    "Allergies summary",
+    1000
+  );
+  if (!allergiesRes.ok) return allergiesRes;
+  if (allergiesRes.provided || !isUpdate) {
+    out.allergiesSummary = allergiesRes.provided ? allergiesRes.value : null;
+  }
+
+  const chronicRes = normalizeOptionalBoundedText(
+    payload.chronic_conditions_summary,
+    "Chronic conditions summary",
+    1000
+  );
+  if (!chronicRes.ok) return chronicRes;
+  if (chronicRes.provided || !isUpdate) {
+    out.chronicConditionsSummary = chronicRes.provided ? chronicRes.value : null;
+  }
+
+  const canViewRes = parseOptionalBooleanInput(payload.can_view_records, "can_view_records");
+  if (!canViewRes.ok) return canViewRes;
+  if (canViewRes.provided) out.canViewRecords = canViewRes.value;
+  else if (!isUpdate) out.canViewRecords = true;
+
+  const canBookRes = parseOptionalBooleanInput(
+    payload.can_book_appointments,
+    "can_book_appointments"
+  );
+  if (!canBookRes.ok) return canBookRes;
+  if (canBookRes.provided) out.canBookAppointments = canBookRes.value;
+  else if (!isUpdate) out.canBookAppointments = true;
+
+  const consentRes = parseOptionalBooleanInput(payload.consent_confirmed, "consent_confirmed");
+  if (!consentRes.ok) return consentRes;
+  if (!isUpdate) {
+    if (!consentRes.provided || consentRes.value !== true) {
+      return {
+        ok: false,
+        message: "Consent confirmation is required before adding a family member profile.",
+      };
+    }
+    out.consentConfirmed = true;
+  } else if (consentRes.provided) {
+    if (consentRes.value !== true) {
+      return {
+        ok: false,
+        message: "Consent confirmation cannot be set to false on a family member profile.",
+      };
+    }
+    out.consentConfirmed = true;
+  }
+
+  return { ok: true, data: out };
+}
+
+function validateMedicalRecordInput(body, { isPatch = false, hasFile = false } = {}) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return { ok: false, message: "Request body must be a valid JSON object." };
+  }
+  const payload = body;
+  const out = {};
+
+  if (!isPatch || payload.record_type !== undefined) {
+    if (typeof payload.record_type !== "string") {
+      return { ok: false, message: "Medical record type is required." };
+    }
+    const rType = payload.record_type.trim().toLowerCase();
+    if (!ALLOWED_MEDICAL_RECORD_TYPES.has(rType)) {
+      return {
+        ok: false,
+        message: "Invalid medical record type.",
+      };
+    }
+    out.recordType = rType;
+  }
+
+  if (!isPatch || payload.title !== undefined) {
+    if (typeof payload.title !== "string") {
+      return { ok: false, message: "Medical record title is required." };
+    }
+    const cleanTitle = payload.title.trim();
+    if (cleanTitle.length < 2 || cleanTitle.length > 160) {
+      return {
+        ok: false,
+        message: "Medical record title must be between 2 and 160 characters.",
+      };
+    }
+    out.title = cleanTitle;
+  }
+
+  if (!isPatch) {
+    const memberRes = parseOptionalPositiveIdInput(
+      payload.family_member_id,
+      "family member ID"
+    );
+    if (!memberRes.ok) return memberRes;
+    out.familyMemberId = memberRes.provided ? memberRes.value : null;
+
+    const apptRes = parseOptionalPositiveIdInput(
+      payload.appointment_id,
+      "appointment ID",
+      { max: 2147483647 }
+    );
+    if (!apptRes.ok) return apptRes;
+    out.appointmentId = apptRes.provided ? apptRes.value : null;
+  }
+
+  if (payload.record_date !== undefined) {
+    const cal = validateCalendarDate(payload.record_date, {
+      label: "Record date",
+      allowFuture: false,
+    });
+    if (!cal.ok) return cal;
+    out.recordDate = cal.value;
+  } else if (!isPatch) {
+    out.recordDate = null;
+  }
+
+  const facilityRes = normalizeOptionalBoundedText(
+    payload.facility_name,
+    "Facility name",
+    160
+  );
+  if (!facilityRes.ok) return facilityRes;
+  if (facilityRes.provided || !isPatch) {
+    out.facilityName = facilityRes.provided ? facilityRes.value : null;
+  }
+
+  const notesRes = normalizeOptionalBoundedText(payload.notes, "Medical notes", 4000);
+  if (!notesRes.ok) return notesRes;
+  if (notesRes.provided || !isPatch) {
+    out.notes = notesRes.provided ? notesRes.value : null;
+  }
+
+  const shareRes = parseOptionalBooleanInput(
+    payload.share_with_doctors,
+    "share_with_doctors"
+  );
+  if (!shareRes.ok) return shareRes;
+  if (shareRes.provided) out.shareWithDoctors = shareRes.value;
+  else if (!isPatch) out.shareWithDoctors = true;
+
+  if (!isPatch && !hasFile && !out.notes) {
+    return {
+      ok: false,
+      message: "Please provide clinical notes or upload a private medical record file.",
+    };
+  }
+
+  return { ok: true, data: out };
+}
+
+function validateVitalsObject(rawVitals) {
+  if (rawVitals === undefined) {
+    return { provided: false, ok: true, value: undefined };
+  }
+  if (rawVitals === null) {
+    return { provided: true, ok: true, value: null };
+  }
+  if (typeof rawVitals !== "object" || Array.isArray(rawVitals)) {
+    return { ok: false, message: "vitals_json must be a plain JSON object." };
+  }
+
+  const numericBounds = {
+    bp_systolic: [40, 300],
+    bp_diastolic: [20, 200],
+    pulse: [20, 250],
+    heart_rate: [20, 250],
+    temperature_c: [30, 45],
+    temperature_f: [85, 113],
+    spo2: [40, 100],
+    respiratory_rate: [5, 80],
+    weight_kg: [0.5, 400],
+    height_cm: [20, 260],
+    blood_sugar_mgdl: [10, 1200],
+  };
+
+  const sanitized = {};
+  const entries = Object.entries(rawVitals);
+  if (entries.length > 20) {
+    return { ok: false, message: "vitals_json cannot contain more than 20 fields." };
+  }
+
+  for (const [key, val] of entries) {
+    if (!/^[a-z0-9_]{1,40}$/i.test(key)) {
+      return { ok: false, message: `Invalid vitals field key: ${key}.` };
+    }
+    if (val === undefined || val === null || val === "") {
+      continue;
+    }
+    if (Object.prototype.hasOwnProperty.call(numericBounds, key)) {
+      const n = Number(val);
+      const [min, max] = numericBounds[key];
+      if (typeof val === "boolean" || !Number.isFinite(n) || n < min || n > max) {
+        return {
+          ok: false,
+          message: `Vitals field ${key} must be between ${min} and ${max}.`,
+        };
+      }
+      sanitized[key] = Number(n.toFixed(2));
+    } else if (typeof val === "string") {
+      const clean = val.trim();
+      if (clean.length > 100) {
+        return { ok: false, message: `Vitals field ${key} cannot exceed 100 characters.` };
+      }
+      if (clean) sanitized[key] = clean;
+    } else if (typeof val === "number" && Number.isFinite(val)) {
+      sanitized[key] = val;
+    } else {
+      return { ok: false, message: `Invalid value for vitals field ${key}.` };
+    }
+  }
+
+  if (Object.keys(sanitized).length === 0) {
+    return { provided: true, ok: true, value: null };
+  }
+  return { provided: true, ok: true, value: sanitized };
+}
+
+function validatePrescriptionItemsArray(items) {
+  if (!Array.isArray(items) || items.length < 1 || items.length > 30) {
+    return {
+      ok: false,
+      message: "Prescription must contain between 1 and 30 medicine items.",
+    };
+  }
+
+  const normalizedItems = [];
+  for (let i = 0; i < items.length; i += 1) {
+    const item = items[i];
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      return { ok: false, message: `Medicine item #${i + 1} is invalid.` };
+    }
+
+    const reqSpecs = [
+      ["medicine_name", "Medicine name", 160],
+      ["dosage", "Dosage", 80],
+      ["frequency", "Frequency", 80],
+      ["duration", "Duration", 80],
+    ];
+    const clean = { sortOrder: i + 1 };
+    for (const [key, label, maxLen] of reqSpecs) {
+      if (typeof item[key] !== "string" || !item[key].trim()) {
+        return { ok: false, message: `${label} is required for medicine item #${i + 1}.` };
+      }
+      const trimmed = item[key].trim();
+      if (trimmed.length > maxLen) {
+        return {
+          ok: false,
+          message: `${label} on medicine item #${i + 1} cannot exceed ${maxLen} characters.`,
+        };
+      }
+      clean[key] = trimmed;
+    }
+
+    const routeRes = normalizeOptionalBoundedText(item.route, `Route on item #${i + 1}`, 40);
+    if (!routeRes.ok) return routeRes;
+    const timingRes = normalizeOptionalBoundedText(
+      item.timing_instruction,
+      `Timing instruction on item #${i + 1}`,
+      120
+    );
+    if (!timingRes.ok) return timingRes;
+    const notesRes = normalizeOptionalBoundedText(item.notes, `Notes on item #${i + 1}`, 300);
+    if (!notesRes.ok) return notesRes;
+
+    normalizedItems.push({
+      sortOrder: i + 1,
+      medicineName: clean.medicine_name,
+      dosage: clean.dosage,
+      frequency: clean.frequency,
+      duration: clean.duration,
+      route: routeRes.provided ? routeRes.value : null,
+      timingInstruction: timingRes.provided ? timingRes.value : null,
+      notes: notesRes.provided ? notesRes.value : null,
+    });
+  }
+
+  return { ok: true, items: normalizedItems };
+}
+
+function validatePrescriptionInput(body, { isPatch = false } = {}) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return { ok: false, message: "Request body must be a valid JSON object." };
+  }
+  const payload = body;
+  const clinical = {};
+
+  const ccRes = normalizeOptionalBoundedText(payload.chief_complaint, "Chief complaint", 500);
+  if (!ccRes.ok) return ccRes;
+  if (ccRes.provided || !isPatch) {
+    clinical.chiefComplaint = ccRes.provided ? ccRes.value : null;
+  }
+
+  const diagRes = normalizeOptionalBoundedText(payload.diagnosis, "Diagnosis", 1000);
+  if (!diagRes.ok) return diagRes;
+  if (diagRes.provided || !isPatch) {
+    clinical.diagnosis = diagRes.provided ? diagRes.value : null;
+  }
+
+  const vitalsRes = validateVitalsObject(payload.vitals_json);
+  if (!vitalsRes.ok) return vitalsRes;
+  if (vitalsRes.provided || !isPatch) {
+    clinical.vitalsJson = vitalsRes.provided ? vitalsRes.value : null;
+  }
+
+  const notesRes = normalizeOptionalBoundedText(payload.clinical_notes, "Clinical notes", 4000);
+  if (!notesRes.ok) return notesRes;
+  if (notesRes.provided || !isPatch) {
+    clinical.clinicalNotes = notesRes.provided ? notesRes.value : null;
+  }
+
+  const instrRes = normalizeOptionalBoundedText(
+    payload.general_instructions,
+    "General instructions",
+    2000
+  );
+  if (!instrRes.ok) return instrRes;
+  if (instrRes.provided || !isPatch) {
+    clinical.generalInstructions = instrRes.provided ? instrRes.value : null;
+  }
+
+  if (payload.follow_up_date !== undefined) {
+    const cal = validateCalendarDate(payload.follow_up_date, {
+      label: "Follow-up date",
+      allowPast: false,
+    });
+    if (!cal.ok) return cal;
+    clinical.followUpDate = cal.value;
+  } else if (!isPatch) {
+    clinical.followUpDate = null;
+  }
+
+  let items;
+  if (!isPatch || payload.items !== undefined) {
+    const itemsRes = validatePrescriptionItemsArray(payload.items);
+    if (!itemsRes.ok) return itemsRes;
+    items = itemsRes.items;
+  }
+
+  let amendmentReason;
+  if (isPatch) {
+    const reasonRes = normalizeOptionalBoundedText(
+      payload.amendment_reason,
+      "Amendment reason",
+      500
+    );
+    if (!reasonRes.ok) return reasonRes;
+    amendmentReason = reasonRes.provided ? reasonRes.value : null;
+  }
+
+  return {
+    ok: true,
+    data: {
+      clinical,
+      items,
+      hasItems: items !== undefined,
+      amendmentReason,
+    },
+  };
+}
+
+function validatePrescriptionVoidInput(body) {
+  if (!body || typeof body !== "object" || Array.isArray(body)) {
+    return { ok: false, message: "Request body must be a valid JSON object." };
+  }
+  const rawReason = body.reason;
+  if (typeof rawReason !== "string") {
+    return { ok: false, message: "A non-empty void reason is required." };
+  }
+  const cleanReason = rawReason.trim();
+  if (cleanReason.length < 3 || cleanReason.length > 500) {
+    return {
+      ok: false,
+      message: "Void reason must be between 3 and 500 characters.",
+    };
+  }
+  return { ok: true, data: { reason: cleanReason } };
+}
+
 module.exports = {
   VALID_GENDERS,
   MAX_CONSULTATION_FEE,
   ALLOWED_PAYMENT_METHODS,
   ALLOWED_PAYMENT_STATUSES,
   MAX_PROFILE_IMAGE_BYTES,
+  ALLOWED_FAMILY_RELATIONSHIPS,
+  ALLOWED_FAMILY_GENDERS,
+  ALLOWED_BLOOD_GROUPS,
+  ALLOWED_MEDICAL_RECORD_TYPES,
   stripPhoneSeparators,
   getPhoneLookupCandidates,
   normalizePakistaniPhone,
@@ -659,4 +1235,8 @@ module.exports = {
   validateDoctorProfileInput,
   validateProfileImageUpload,
   validateAvailabilitySettingsInput,
+  validateFamilyMemberInput,
+  validateMedicalRecordInput,
+  validatePrescriptionInput,
+  validatePrescriptionVoidInput,
 };

@@ -18,6 +18,57 @@ const {
 
 let signalingNamespaceRef = null;
 
+const SIGNALING_MAX_HTTP_BUFFER_BYTES = 128 * 1024;
+const SIGNALING_MAX_PAYLOAD_BYTES = 64 * 1024;
+const JOIN_RATE_LIMIT = { windowMs: 60 * 1000, maxEvents: 15 };
+const USER_JOIN_RATE_LIMIT = { windowMs: 60 * 1000, maxEvents: 30 };
+const ADMIT_RATE_LIMIT = { windowMs: 60 * 1000, maxEvents: 15 };
+const SIGNAL_RATE_LIMIT = { windowMs: 60 * 1000, maxEvents: 120 };
+
+function createSlidingWindowCounter({ windowMs, maxEvents }) {
+  const timestamps = [];
+  return function consume() {
+    const now = Date.now();
+    const cutoff = now - windowMs;
+    while (timestamps.length > 0 && timestamps[0] <= cutoff) {
+      timestamps.shift();
+    }
+    if (timestamps.length >= maxEvents) {
+      return false;
+    }
+    timestamps.push(now);
+    return true;
+  };
+}
+
+function createKeyedJoinLimiter({ windowMs, maxEvents }) {
+  const buckets = new Map();
+  return function consume(key) {
+    const now = Date.now();
+    const cutoff = now - windowMs;
+    let timestamps = buckets.get(key);
+    if (!timestamps) {
+      timestamps = [];
+      buckets.set(key, timestamps);
+    }
+    while (timestamps.length > 0 && timestamps[0] <= cutoff) {
+      timestamps.shift();
+    }
+    if (timestamps.length >= maxEvents) {
+      return false;
+    }
+    timestamps.push(now);
+    if (buckets.size > 5000) {
+      for (const [k, list] of buckets.entries()) {
+        if (list.length === 0 || list[list.length - 1] <= cutoff) {
+          buckets.delete(k);
+        }
+      }
+    }
+    return true;
+  };
+}
+
 function getRoomKey(appointmentId) {
   return `appt:${Number(appointmentId)}`;
 }
@@ -25,6 +76,7 @@ function getRoomKey(appointmentId) {
 function attachVideoSignaling(httpServer, { jwtSecret, isOriginAllowed } = {}) {
   const io = new Server(httpServer, {
     path: "/socket.io",
+    maxHttpBufferSize: SIGNALING_MAX_HTTP_BUFFER_BYTES,
     cors: {
       origin: (origin, callback) => {
         if (!origin) return callback(null, true);
@@ -40,6 +92,7 @@ function attachVideoSignaling(httpServer, { jwtSecret, isOriginAllowed } = {}) {
 
   const nsp = io.of("/video-signaling");
   signalingNamespaceRef = nsp;
+  const allowUserJoinEvent = createKeyedJoinLimiter(USER_JOIN_RATE_LIMIT);
 
   nsp.use(async (socket, next) => {
     try {
@@ -77,9 +130,24 @@ function attachVideoSignaling(httpServer, { jwtSecret, isOriginAllowed } = {}) {
   }
 
   nsp.on("connection", (socket) => {
+    const allowJoinEvent = createSlidingWindowCounter(JOIN_RATE_LIMIT);
+    const allowAdmitEvent = createSlidingWindowCounter(ADMIT_RATE_LIMIT);
+    const allowSignalEvent = createSlidingWindowCounter(SIGNAL_RATE_LIMIT);
+
     socket.on("consultation:join", async (payload, ack) => {
       const reply = typeof ack === "function" ? ack : () => {};
       try {
+        if (!socket.data.user?.id) {
+          return reply({ ok: false, code: "UNAUTHORIZED", message: "Authentication required." });
+        }
+        if (!allowJoinEvent() || !allowUserJoinEvent(`user:${socket.data.user.id}`)) {
+          return reply({
+            ok: false,
+            code: "RATE_LIMIT_EXCEEDED",
+            message: "Too many consultation join attempts. Please wait a moment.",
+          });
+        }
+
         if (!isVideoFeatureEnabled()) {
           return reply({
             ok: false,
@@ -171,6 +239,13 @@ function attachVideoSignaling(httpServer, { jwtSecret, isOriginAllowed } = {}) {
 
     socket.on("consultation:admit", (payload, ack) => {
       const reply = typeof ack === "function" ? ack : () => {};
+      if (!allowAdmitEvent()) {
+        return reply({
+          ok: false,
+          code: "RATE_LIMIT_EXCEEDED",
+          message: "Too many admit attempts. Please slow down.",
+        });
+      }
       const appointmentId = Number(payload?.appointmentId);
       if (socket.data.user?.role !== "doctor") {
         return reply({ ok: false, message: "Only the assigned doctor can admit a patient." });
@@ -183,6 +258,14 @@ function attachVideoSignaling(httpServer, { jwtSecret, isOriginAllowed } = {}) {
     });
 
     socket.on("webrtc:signal", (payload) => {
+      if (!allowSignalEvent()) {
+        socket.emit("webrtc:error", {
+          code: "RATE_LIMIT_EXCEEDED",
+          message: "Too many signaling messages. Please slow down.",
+        });
+        return;
+      }
+
       const appointmentId = Number(payload?.appointmentId);
       if (
         !Number.isInteger(appointmentId) ||
@@ -211,7 +294,13 @@ function attachVideoSignaling(httpServer, { jwtSecret, isOriginAllowed } = {}) {
       }
 
       const approxBytes = JSON.stringify({ description, candidate }).length;
-      if (approxBytes > 64 * 1024) return;
+      if (approxBytes > SIGNALING_MAX_PAYLOAD_BYTES) {
+        socket.emit("webrtc:error", {
+          code: "PAYLOAD_TOO_LARGE",
+          message: "Signaling payload exceeds maximum allowed size.",
+        });
+        return;
+      }
 
       const roomKey = getRoomKey(appointmentId);
       // Derive fromRole strictly from authenticated JWT user (cannot spoof roles)

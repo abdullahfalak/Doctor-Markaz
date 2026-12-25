@@ -1,4 +1,5 @@
 const defaultDb = require("../config/db");
+const { resolveBoundedPagination, buildPaginatedResult } = require("../middleware/validationMiddleware");
 
 async function findPatientIdByUserId(userId, db = defaultDb) {
   const res = await db.query(`SELECT id FROM patients WHERE user_id = $1`, [userId]);
@@ -67,8 +68,18 @@ async function updatePatientFieldsByUserId({ userId, dateOfBirth, gender, addres
   return res.rows[0] || null;
 }
 
-async function listAdminPatients(db = defaultDb) {
-  const res = await db.query(`
+async function listAdminPatients(optionsOrDb, maybeDb = defaultDb) {
+  const { limit, offset, db, withMeta } = resolveBoundedPagination(
+    optionsOrDb,
+    maybeDb || defaultDb,
+    {
+      defaultLimit: 100,
+      maxLimit: 200,
+    }
+  );
+  const targetDb = db || defaultDb;
+  const rowsPromise = targetDb.query(
+    `
     SELECT
       patients.id,
       patients.id AS patient_id,
@@ -84,8 +95,23 @@ async function listAdminPatients(db = defaultDb) {
     JOIN users
       ON patients.user_id = users.id
     ORDER BY patients.id DESC
-  `);
-  return res.rows;
+    LIMIT $1 OFFSET $2
+  `,
+    [limit, offset]
+  );
+
+  if (!withMeta) {
+    const res = await rowsPromise;
+    return res.rows;
+  }
+
+  const countPromise = targetDb.query(
+    `SELECT COUNT(*)::int AS total
+     FROM patients
+     JOIN users ON patients.user_id = users.id`
+  );
+  const [res, countRes] = await Promise.all([rowsPromise, countPromise]);
+  return buildPaginatedResult("patients", res.rows, countRes.rows[0]?.total, { limit, offset });
 }
 
 module.exports = {

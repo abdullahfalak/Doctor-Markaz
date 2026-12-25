@@ -1,6 +1,49 @@
 const defaultDb = require("../config/db");
+const { resolveBoundedPagination, buildPaginatedResult } = require("../middleware/validationMiddleware");
 
 const PKT_TODAY_SQL = "(CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Karachi')::date";
+const ACTIVE_FIRST_APPOINTMENT_ORDER_SQL = `
+  CASE
+    WHEN appointments.appointment_date >= ${PKT_TODAY_SQL}
+     AND appointments.status IN ('pending', 'confirmed') THEN 0
+    ELSE 1
+  END ASC,
+  CASE
+    WHEN appointments.appointment_date >= ${PKT_TODAY_SQL}
+     AND appointments.status IN ('pending', 'confirmed')
+    THEN appointments.appointment_date
+    ELSE NULL
+  END ASC NULLS LAST,
+  CASE
+    WHEN appointments.appointment_date >= ${PKT_TODAY_SQL}
+     AND appointments.status IN ('pending', 'confirmed')
+    THEN appointments.appointment_time
+    ELSE NULL
+  END ASC NULLS LAST,
+  CASE
+    WHEN appointments.appointment_date >= ${PKT_TODAY_SQL}
+     AND appointments.status IN ('pending', 'confirmed')
+    THEN appointments.id
+    ELSE NULL
+  END ASC NULLS LAST,
+  appointments.appointment_date DESC,
+  appointments.appointment_time DESC,
+  appointments.id DESC
+`;
+
+function resolveAppointmentScopeFilterSql(optionsOrDb) {
+  if (!optionsOrDb || typeof optionsOrDb.query === "function") {
+    return "";
+  }
+  const scope = String(optionsOrDb.scope || "all").trim().toLowerCase();
+  if (scope === "upcoming") {
+    return ` AND appointments.appointment_date >= ${PKT_TODAY_SQL} AND appointments.status IN ('pending', 'confirmed')`;
+  }
+  if (scope === "history") {
+    return ` AND NOT (appointments.appointment_date >= ${PKT_TODAY_SQL} AND appointments.status IN ('pending', 'confirmed'))`;
+  }
+  return "";
+}
 const PKT_NOW_TIME_SQL = "(CURRENT_TIMESTAMP AT TIME ZONE 'Asia/Karachi')::time";
 
 // Deterministic numeric + suffix ordering for tokens like "1", "2", "10", "1-A", "1-AA"
@@ -69,6 +112,10 @@ async function findMatchingTokens({ doctorId, appointmentDate, baseToken, exclud
 }
 
 async function createAppointment(fields, db = defaultDb) {
+  const hasFamilyMember =
+    fields.familyMemberId !== undefined && fields.familyMemberId !== null;
+  const parsedFamilyMemberId = hasFamilyMember ? Number(fields.familyMemberId) : null;
+
   const params = [
     fields.patientId,
     fields.doctorId,
@@ -81,28 +128,49 @@ async function createAppointment(fields, db = defaultDb) {
   ];
 
   const fallbackInsert = async () => {
+    const insertCols = [
+      "patient_id",
+      "doctor_id",
+      "appointment_date",
+      "appointment_time",
+      "status",
+      "reason",
+      "token_number",
+      "queue_status",
+      "consultation_mode",
+      "video_provider",
+      "video_call_status",
+      ...(hasFamilyMember ? ["family_member_id"] : []),
+    ];
+    const insertValues = [
+      "$1",
+      "$2",
+      "$3::date",
+      "$4::time",
+      "'pending'",
+      "$5",
+      "$6",
+      "'booked'",
+      "$7",
+      "$8",
+      "'not_started'",
+      ...(hasFamilyMember ? ["$9::bigint"] : []),
+    ];
+    const fallbackParams = hasFamilyMember ? [...params, parsedFamilyMemberId] : params;
+
     const fallback = await db.query(
       `INSERT INTO appointments (
-         patient_id,
-         doctor_id,
-         appointment_date,
-         appointment_time,
-         status,
-         reason,
-         token_number,
-         queue_status,
-         consultation_mode,
-         video_provider,
-         video_call_status
+         ${insertCols.join(",\n         ")}
        )
-       VALUES ($1, $2, $3::date, $4::time, 'pending', $5, $6, 'booked', $7, $8, 'not_started')
+       VALUES (${insertValues.join(", ")})
        RETURNING id, patient_id, doctor_id,
+                 ${hasFamilyMember ? "family_member_id," : ""}
                  TO_CHAR(appointment_date, 'YYYY-MM-DD') AS appointment_date,
                  appointment_time,
                  (appointment_date = ${PKT_TODAY_SQL}) AS is_today,
                  status, reason, token_number, queue_status,
                  consultation_mode, video_provider, video_call_status, created_at`,
-      params
+      fallbackParams
     );
     return fallback.rows[0];
   };
@@ -114,30 +182,54 @@ async function createAppointment(fields, db = defaultDb) {
   const consultationFeeValue = Number(Number(fields.consultationFee || 0).toFixed(2));
   await db.query("SAVEPOINT appt_insert_sp");
   try {
+    const insertCols = [
+      "patient_id",
+      "doctor_id",
+      "appointment_date",
+      "appointment_time",
+      "status",
+      "reason",
+      "token_number",
+      "queue_status",
+      "consultation_mode",
+      "video_provider",
+      "video_call_status",
+      "consultation_fee",
+      ...(hasFamilyMember ? ["family_member_id"] : []),
+    ];
+    const insertValues = [
+      "$1",
+      "$2",
+      "$3::date",
+      "$4::time",
+      "'pending'",
+      "$5",
+      "$6",
+      "'booked'",
+      "$7",
+      "$8",
+      "'not_started'",
+      "$9::numeric(10,2)",
+      ...(hasFamilyMember ? ["$10::bigint"] : []),
+    ];
+    const insertParams = hasFamilyMember
+      ? [...params, consultationFeeValue, parsedFamilyMemberId]
+      : [...params, consultationFeeValue];
+
     const res = await db.query(
       `INSERT INTO appointments (
-         patient_id,
-         doctor_id,
-         appointment_date,
-         appointment_time,
-         status,
-         reason,
-         token_number,
-         queue_status,
-         consultation_mode,
-         video_provider,
-         video_call_status,
-         consultation_fee
+         ${insertCols.join(",\n         ")}
        )
-       VALUES ($1, $2, $3::date, $4::time, 'pending', $5, $6, 'booked', $7, $8, 'not_started', $9::numeric(10,2))
+       VALUES (${insertValues.join(", ")})
        RETURNING id, patient_id, doctor_id,
+                 ${hasFamilyMember ? "family_member_id," : ""}
                  TO_CHAR(appointment_date, 'YYYY-MM-DD') AS appointment_date,
                  appointment_time,
                  (appointment_date = ${PKT_TODAY_SQL}) AS is_today,
                  status, reason, token_number, queue_status,
                  consultation_mode, video_provider, video_call_status,
                  consultation_fee::float8 AS consultation_fee, created_at`,
-      [...params, consultationFeeValue]
+      insertParams
     );
     await db.query("RELEASE SAVEPOINT appt_insert_sp");
     return res.rows[0];
@@ -158,10 +250,21 @@ async function setVideoRoomName(appointmentId, roomName, db = defaultDb) {
   ]);
 }
 
-async function listByPatientUserId(userId, db = defaultDb) {
+async function listByPatientUserId(userId, optionsOrDb, maybeDb = defaultDb) {
+  const { limit, offset, db, withMeta } = resolveBoundedPagination(
+    optionsOrDb,
+    maybeDb || defaultDb,
+    {
+      defaultLimit: 100,
+      maxLimit: 200,
+    }
+  );
+  const scopeFilterSql = resolveAppointmentScopeFilterSql(optionsOrDb);
+  const targetDb = db || defaultDb;
   const buildQuery = (avgConsultExpr, includePayments) => `SELECT
        appointments.id,
        appointments.doctor_id,
+       (to_jsonb(appointments)->>'family_member_id')::bigint AS family_member_id,
        doctors.is_verified AS doctor_is_verified,
        COALESCE(doctors.verification_status, 'approved') AS doctor_verification_status,
        users.name AS doctor_name,
@@ -247,35 +350,53 @@ async function listByPatientUserId(userId, db = defaultDb) {
        ON ddq.doctor_id = appointments.doctor_id
       AND ddq.queue_date = appointments.appointment_date
      ${includePayments ? "LEFT JOIN appointment_payments ap ON ap.appointment_id = appointments.id" : ""}
-     WHERE patients.user_id = $1
+     WHERE patients.user_id = $1${scopeFilterSql}
      ORDER BY
-       appointments.appointment_date DESC,
-       appointments.appointment_time DESC`;
+${ACTIVE_FIRST_APPOINTMENT_ORDER_SQL}
+     LIMIT $2 OFFSET $3`;
 
-  try {
-    const res = await db.query(
-      buildQuery("COALESCE(doctors.avg_consultation_minutes, 15)::integer", true),
-      [userId]
-    );
-    return res.rows;
-  } catch (error) {
-    if (error && (error.code === "42703" || error.code === "42P01")) {
-      try {
-        const resNoPayments = await db.query(
-          buildQuery("COALESCE(doctors.avg_consultation_minutes, 15)::integer", false),
-          [userId]
-        );
-        return resNoPayments.rows;
-      } catch (innerError) {
-        if (innerError && innerError.code === "42703") {
-          const resLegacy = await db.query(buildQuery("15", false), [userId]);
-          return resLegacy.rows;
+  const fetchRows = async () => {
+    try {
+      const res = await targetDb.query(
+        buildQuery("COALESCE(doctors.avg_consultation_minutes, 15)::integer", true),
+        [userId, limit, offset]
+      );
+      return res.rows;
+    } catch (error) {
+      if (error && (error.code === "42703" || error.code === "42P01")) {
+        try {
+          const resNoPayments = await targetDb.query(
+            buildQuery("COALESCE(doctors.avg_consultation_minutes, 15)::integer", false),
+            [userId, limit, offset]
+          );
+          return resNoPayments.rows;
+        } catch (innerError) {
+          if (innerError && innerError.code === "42703") {
+            const resLegacy = await targetDb.query(buildQuery("15", false), [userId, limit, offset]);
+            return resLegacy.rows;
+          }
+          throw innerError;
         }
-        throw innerError;
       }
+      throw error;
     }
-    throw error;
+  };
+
+  if (!withMeta) {
+    return fetchRows();
   }
+
+  const countPromise = targetDb.query(
+    `SELECT COUNT(*)::int AS total
+     FROM appointments
+     JOIN patients ON appointments.patient_id = patients.id
+     JOIN doctors ON appointments.doctor_id = doctors.id
+     JOIN users ON doctors.user_id = users.id
+     WHERE patients.user_id = $1${scopeFilterSql}`,
+    [userId]
+  );
+  const [rows, countRes] = await Promise.all([fetchRows(), countPromise]);
+  return buildPaginatedResult("appointments", rows, countRes.rows[0]?.total, { limit, offset });
 }
 
 async function cancelByPatient({ appointmentId, patientId }, db = defaultDb) {
@@ -293,11 +414,24 @@ async function cancelByPatient({ appointmentId, patientId }, db = defaultDb) {
   return res.rows[0] || null;
 }
 
-async function listByDoctorId(doctorId, db = defaultDb) {
-  const buildQuery = (includePayments) => `SELECT
+async function listByDoctorId(doctorId, optionsOrDb, maybeDb = defaultDb) {
+  const { limit, offset, db, withMeta } = resolveBoundedPagination(
+    optionsOrDb,
+    maybeDb || defaultDb,
+    {
+      defaultLimit: 100,
+      maxLimit: 200,
+    }
+  );
+  const scopeFilterSql = resolveAppointmentScopeFilterSql(optionsOrDb);
+  const targetDb = db || defaultDb;
+  const buildQuery = (includePayments, includeFamilyMembers = includePayments) => `SELECT
        appointments.id,
        appointments.patient_id,
        appointments.doctor_id,
+       (to_jsonb(appointments)->>'family_member_id')::bigint AS family_member_id,
+       ${includeFamilyMembers ? "fm.full_name AS family_member_name," : "NULL::text AS family_member_name,"}
+       ${includeFamilyMembers ? "fm.relationship AS family_member_relationship," : "NULL::text AS family_member_relationship,"}
        doctors.is_verified AS doctor_is_verified,
        COALESCE(doctors.verification_status, 'approved') AS doctor_verification_status,
        COALESCE(users.name, appointments.guest_name) AS patient_name,
@@ -334,22 +468,41 @@ async function listByDoctorId(doctorId, db = defaultDb) {
        ON appointments.patient_id = patients.id
      LEFT JOIN users
        ON patients.user_id = users.id
+     ${includeFamilyMembers
+       ? "LEFT JOIN public.patient_family_members fm ON fm.id = (to_jsonb(appointments)->>'family_member_id')::bigint AND fm.patient_id = appointments.patient_id"
+       : ""}
      ${includePayments ? "LEFT JOIN appointment_payments ap ON ap.appointment_id = appointments.id" : ""}
-     WHERE appointments.doctor_id = $1
+     WHERE appointments.doctor_id = $1${scopeFilterSql}
      ORDER BY
-       appointments.appointment_date DESC,
-       appointments.appointment_time DESC`;
+${ACTIVE_FIRST_APPOINTMENT_ORDER_SQL}
+     LIMIT $2 OFFSET $3`;
 
-  try {
-    const res = await db.query(buildQuery(true), [doctorId]);
-    return res.rows;
-  } catch (error) {
-    if (error && (error.code === "42703" || error.code === "42P01")) {
-      const res = await db.query(buildQuery(false), [doctorId]);
+  const fetchRows = async () => {
+    try {
+      const res = await targetDb.query(buildQuery(true, true), [doctorId, limit, offset]);
       return res.rows;
+    } catch (error) {
+      if (error && (error.code === "42703" || error.code === "42P01")) {
+        const res = await targetDb.query(buildQuery(false, false), [doctorId, limit, offset]);
+        return res.rows;
+      }
+      throw error;
     }
-    throw error;
+  };
+
+  if (!withMeta) {
+    return fetchRows();
   }
+
+  const countPromise = targetDb.query(
+    `SELECT COUNT(*)::int AS total
+     FROM appointments
+     JOIN doctors ON appointments.doctor_id = doctors.id
+     WHERE appointments.doctor_id = $1${scopeFilterSql}`,
+    [doctorId]
+  );
+  const [rows, countRes] = await Promise.all([fetchRows(), countPromise]);
+  return buildPaginatedResult("appointments", rows, countRes.rows[0]?.total, { limit, offset });
 }
 
 async function findDoctorFutureFlag({ appointmentId, doctorId }, db = defaultDb) {
@@ -577,11 +730,13 @@ async function getTodayQueueSession(doctorId, db = defaultDb) {
 }
 
 async function listTodayAppointmentsForDoctor(doctorId, db = defaultDb) {
-  const res = await db.query(
-    `SELECT
+  const buildQuery = (includeFamilyMembers) => `SELECT
        appointments.id,
        appointments.patient_id,
        appointments.doctor_id,
+       (to_jsonb(appointments)->>'family_member_id')::bigint AS family_member_id,
+       ${includeFamilyMembers ? "fm.full_name AS family_member_name," : "NULL::text AS family_member_name,"}
+       ${includeFamilyMembers ? "fm.relationship AS family_member_relationship," : "NULL::text AS family_member_relationship,"}
        doctors.is_verified AS doctor_is_verified,
        COALESCE(doctors.verification_status, 'approved') AS doctor_verification_status,
        COALESCE(users.name, appointments.guest_name) AS patient_name,
@@ -601,12 +756,23 @@ async function listTodayAppointmentsForDoctor(doctorId, db = defaultDb) {
      JOIN doctors ON appointments.doctor_id = doctors.id
      LEFT JOIN patients ON appointments.patient_id = patients.id
      LEFT JOIN users ON patients.user_id = users.id
+     ${includeFamilyMembers
+       ? "LEFT JOIN public.patient_family_members fm ON fm.id = (to_jsonb(appointments)->>'family_member_id')::bigint AND fm.patient_id = appointments.patient_id"
+       : ""}
      WHERE appointments.doctor_id = $1
        AND appointments.appointment_date = ${PKT_TODAY_SQL}
-     ORDER BY appointments.appointment_time ASC, ${TOKEN_ORDER_SQL("appointments")}`,
-    [doctorId]
-  );
-  return res.rows;
+     ORDER BY appointments.appointment_time ASC, ${TOKEN_ORDER_SQL("appointments")}`;
+
+  try {
+    const res = await db.query(buildQuery(true), [doctorId]);
+    return res.rows;
+  } catch (error) {
+    if (error && (error.code === "42703" || error.code === "42P01")) {
+      const res = await db.query(buildQuery(false), [doctorId]);
+      return res.rows;
+    }
+    throw error;
+  }
 }
 
 async function upsertStartTodayQueueSession(doctorId, db = defaultDb) {
@@ -856,7 +1022,16 @@ async function countAdminStats(db = defaultDb) {
   };
 }
 
-async function listAdminAppointments(db = defaultDb) {
+async function listAdminAppointments(optionsOrDb, maybeDb = defaultDb) {
+  const { limit, offset, db, withMeta } = resolveBoundedPagination(
+    optionsOrDb,
+    maybeDb || defaultDb,
+    {
+      defaultLimit: 100,
+      maxLimit: 200,
+    }
+  );
+  const targetDb = db || defaultDb;
   const buildQuery = (includePayments) => `
     SELECT
       appointments.id,
@@ -891,19 +1066,38 @@ async function listAdminAppointments(db = defaultDb) {
     ${includePayments ? "LEFT JOIN appointment_payments ap ON ap.appointment_id = appointments.id" : ""}
     ORDER BY
       appointments.appointment_date DESC,
-      appointments.appointment_time DESC
+      appointments.appointment_time DESC,
+      appointments.id DESC
+    LIMIT $1 OFFSET $2
   `;
 
-  try {
-    const res = await db.query(buildQuery(true));
-    return res.rows;
-  } catch (error) {
-    if (error && (error.code === "42703" || error.code === "42P01")) {
-      const res = await db.query(buildQuery(false));
+  const fetchRows = async () => {
+    try {
+      const res = await targetDb.query(buildQuery(true), [limit, offset]);
       return res.rows;
+    } catch (error) {
+      if (error && (error.code === "42703" || error.code === "42P01")) {
+        const res = await targetDb.query(buildQuery(false), [limit, offset]);
+        return res.rows;
+      }
+      throw error;
     }
-    throw error;
+  };
+
+  if (!withMeta) {
+    return fetchRows();
   }
+
+  const countPromise = targetDb.query(
+    `SELECT COUNT(*)::int AS total
+     FROM appointments
+     JOIN patients ON appointments.patient_id = patients.id
+     JOIN users AS patient_users ON patients.user_id = patient_users.id
+     JOIN doctors ON appointments.doctor_id = doctors.id
+     JOIN users AS doctor_users ON doctors.user_id = doctor_users.id`
+  );
+  const [rows, countRes] = await Promise.all([fetchRows(), countPromise]);
+  return buildPaginatedResult("appointments", rows, countRes.rows[0]?.total, { limit, offset });
 }
 
 async function updateStatusByAdmin({ appointmentId, status }, db = defaultDb) {
@@ -1133,6 +1327,66 @@ async function markVideoEnded({ appointmentId, shouldComplete, doctorId }, db = 
   return res.rows[0] || null;
 }
 
+async function findBasicScopeById(appointmentId, db = defaultDb) {
+  const res = await db.query(
+    `SELECT id, patient_id, doctor_id, family_member_id, status
+     FROM public.appointments
+     WHERE id = $1
+     LIMIT 1`,
+    [appointmentId]
+  );
+  return res.rows[0] || null;
+}
+
+async function findClinicalContextAppointment(appointmentId, db = defaultDb) {
+  const res = await db.query(
+    `SELECT
+       a.id,
+       a.patient_id,
+       a.doctor_id,
+       a.family_member_id,
+       TO_CHAR(a.appointment_date, 'YYYY-MM-DD') AS appointment_date,
+       TO_CHAR(a.appointment_time, 'HH24:MI:SS') AS appointment_time,
+       a.status,
+       COALESCE(a.consultation_mode, 'in_person') AS consultation_mode,
+       a.reason,
+       a.token_number,
+       du.name AS doctor_name,
+       d.pmdc_number AS doctor_pmdc,
+       d.qualification AS doctor_qualification,
+       d.clinic_name,
+       d.address AS clinic_address,
+       d.is_verified AS doctor_is_verified,
+       COALESCE(d.verification_status, CASE WHEN d.is_verified THEN 'approved' ELSE 'pending' END) AS doctor_verification_status,
+       p.user_id AS patient_user_id,
+       pu.name AS patient_self_name,
+       TO_CHAR(p.date_of_birth, 'YYYY-MM-DD') AS patient_self_dob,
+       p.gender AS patient_self_gender,
+       fm.full_name AS family_member_name,
+       fm.relationship AS family_member_relationship,
+       TO_CHAR(fm.date_of_birth, 'YYYY-MM-DD') AS family_member_dob,
+       fm.gender AS family_member_gender,
+       fm.blood_group AS family_member_blood_group,
+       fm.allergies_summary AS family_member_allergies_summary,
+       fm.chronic_conditions_summary AS family_member_chronic_conditions_summary,
+       fm.can_view_records AS family_member_can_view_records,
+       fm.consent_confirmed AS family_member_consent_confirmed,
+       fm.is_active AS family_member_is_active
+     FROM public.appointments a
+     JOIN public.doctors d ON d.id = a.doctor_id
+     JOIN public.users du ON du.id = d.user_id
+     JOIN public.patients p ON p.id = a.patient_id
+     JOIN public.users pu ON pu.id = p.user_id
+     LEFT JOIN public.patient_family_members fm
+       ON fm.id = a.family_member_id
+      AND fm.patient_id = a.patient_id
+     WHERE a.id = $1
+     LIMIT 1`,
+    [appointmentId]
+  );
+  return res.rows[0] || null;
+}
+
 module.exports = {
   checkSlotClock,
   acquireDoctorDateSlotLock,
@@ -1181,4 +1435,6 @@ module.exports = {
   markVideoStarted,
   updateVideoConnectionOutcome,
   markVideoEnded,
+  findBasicScopeById,
+  findClinicalContextAppointment,
 };

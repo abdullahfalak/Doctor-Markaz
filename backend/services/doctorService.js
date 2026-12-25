@@ -140,28 +140,41 @@ async function computeNextSlotsBatch(rows) {
   return slotMap;
 }
 
-async function listPublicDoctors() {
+async function listPublicDoctors({ limit, offset } = {}) {
   const videoConfig = getVideoProviderConfig();
-  const rows = await doctorModel.listPublicApproved();
+  const { doctors: rows, ...meta } = await doctorModel.listPublicApproved({
+    limit,
+    offset,
+    withMeta: true,
+  });
   const nextSlotMap = await computeNextSlotsBatch(rows);
   return {
     video_consultation_enabled: videoConfig.enabled,
     video_provider: videoConfig.provider,
     video_has_turn: videoConfig.hasTurn,
     video_notice: videoConfig.notice,
+    ...meta,
     doctors: rows.map((d) => formatPublicDoctor(d, videoConfig.enabled, nextSlotMap)),
   };
 }
 
-async function searchPublicDoctors({ area, specialization, name }) {
+async function searchPublicDoctors({ area, specialization, name, limit, offset }) {
   const videoConfig = getVideoProviderConfig();
-  const rows = await doctorModel.searchPublicApproved({ area, specialization, name });
+  const { doctors: rows, ...meta } = await doctorModel.searchPublicApproved({
+    area,
+    specialization,
+    name,
+    limit,
+    offset,
+    withMeta: true,
+  });
   const nextSlotMap = await computeNextSlotsBatch(rows);
   return {
     video_consultation_enabled: videoConfig.enabled,
     video_provider: videoConfig.provider,
     video_has_turn: videoConfig.hasTurn,
     video_notice: videoConfig.notice,
+    ...meta,
     doctors: rows.map((d) => formatPublicDoctor(d, videoConfig.enabled, nextSlotMap)),
   };
 }
@@ -502,13 +515,34 @@ async function updateOwnAvailabilitySettings({ userId, body }) {
   }
 }
 
+const MAX_AVAILABILITY_ENTRIES = 50;
+const TIME_24H_REGEX = /^([01]\d|2[0-3]):([0-5]\d)(?::([0-5]\d))?$/;
+
+function parseTimeToSeconds(rawTime) {
+  if (typeof rawTime !== "string") return null;
+  const trimmed = rawTime.trim();
+  const match = TIME_24H_REGEX.exec(trimmed);
+  if (!match) return null;
+  const h = Number(match[1]);
+  const m = Number(match[2]);
+  const s = match[3] ? Number(match[3]) : 0;
+  return { normalized: trimmed, totalSeconds: h * 3600 + m * 60 + s };
+}
+
 async function updateOwnAvailability({ userId, availability }) {
   if (!Array.isArray(availability)) {
     throw new AppError(400, "Availability must be an array");
   }
+  if (availability.length > MAX_AVAILABILITY_ENTRIES) {
+    throw new AppError(400, `Availability cannot exceed ${MAX_AVAILABILITY_ENTRIES} schedule entries.`);
+  }
 
+  const normalizedEntries = [];
   for (const item of availability) {
-    const { day_of_week, start_time, end_time, is_available } = item || {};
+    if (!item || typeof item !== "object" || Array.isArray(item)) {
+      throw new AppError(400, "Each availability entry must be an object");
+    }
+    const { day_of_week, start_time, end_time, is_available } = item;
     if (day_of_week === undefined || start_time === undefined || end_time === undefined) {
       throw new AppError(400, "Day, start time and end time are required");
     }
@@ -516,13 +550,56 @@ async function updateOwnAvailability({ userId, availability }) {
     if (!Number.isInteger(day) || day < 0 || day > 6) {
       throw new AppError(400, "day_of_week must be between 0 and 6");
     }
-    if (start_time >= end_time) {
+    const startParsed = parseTimeToSeconds(start_time);
+    const endParsed = parseTimeToSeconds(end_time);
+    if (!startParsed || !endParsed) {
+      throw new AppError(400, "Start time and end time must be valid HH:MM or HH:MM:SS 24-hour strings");
+    }
+    if (startParsed.totalSeconds >= endParsed.totalSeconds) {
       throw new AppError(400, "End time must be later than start time");
     }
     if (typeof is_available !== "boolean") {
       throw new AppError(400, "is_available must be true or false");
     }
+    normalizedEntries.push({
+      day_of_week: day,
+      start_time: startParsed.normalized,
+      end_time: endParsed.normalized,
+      is_available,
+      _startSeconds: startParsed.totalSeconds,
+      _endSeconds: endParsed.totalSeconds,
+    });
   }
+
+  const intervalsByDay = new Map();
+  for (const entry of normalizedEntries) {
+    if (!intervalsByDay.has(entry.day_of_week)) {
+      intervalsByDay.set(entry.day_of_week, []);
+    }
+    intervalsByDay.get(entry.day_of_week).push(entry);
+  }
+  for (const [, dayEntries] of intervalsByDay) {
+    dayEntries.sort((a, b) => a._startSeconds - b._startSeconds || a._endSeconds - b._endSeconds);
+    for (let i = 1; i < dayEntries.length; i += 1) {
+      const prev = dayEntries[i - 1];
+      const curr = dayEntries[i];
+      if (curr._startSeconds < prev._endSeconds) {
+        throw new AppError(
+          400,
+          "Availability intervals on the same day cannot overlap or duplicate."
+        );
+      }
+    }
+  }
+
+  const sanitizedEntries = normalizedEntries.map(
+    ({ day_of_week, start_time, end_time, is_available }) => ({
+      day_of_week,
+      start_time,
+      end_time,
+      is_available,
+    })
+  );
 
   const client = await defaultDb.connect();
   let transactionStarted = false;
@@ -535,7 +612,7 @@ async function updateOwnAvailability({ userId, availability }) {
     await client.query("BEGIN");
     transactionStarted = true;
 
-    await doctorModel.replaceAvailability(doc.id, availability, client);
+    await doctorModel.replaceAvailability(doc.id, sanitizedEntries, client);
 
     await client.query("COMMIT");
     transactionStarted = false;

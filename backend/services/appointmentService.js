@@ -1,5 +1,6 @@
 const defaultDb = require("../config/db");
 const patientModel = require("../models/patientModel");
+const familyMemberModel = require("../models/familyMemberModel");
 const doctorModel = require("../models/doctorModel");
 const appointmentModel = require("../models/appointmentModel");
 const {
@@ -21,6 +22,7 @@ const {
   getDashboardVideoEligibility,
 } = require("./videoService");
 const { getTodayPktDateString } = require("../utils/dateUtils");
+const { MAX_PG_INT4, parsePositiveId } = require("../middleware/validationMiddleware");
 const { validateBookingPaymentMethod } = require("../utils/validationUtils");
 const { AppError } = require("../utils/responseUtils");
 
@@ -154,8 +156,28 @@ async function validateAndReserveSlot(
 }
 
 async function createAppointment({ userId, body }) {
-  const { doctor_id, appointment_date, appointment_time, reason, consultation_mode, payment_method } =
-    body || {};
+  const {
+    doctor_id,
+    appointment_date,
+    appointment_time,
+    reason,
+    consultation_mode,
+    payment_method,
+    family_member_id,
+  } = body || {};
+
+  let requestedFamilyMemberId = null;
+  if (
+    family_member_id !== undefined &&
+    family_member_id !== null &&
+    family_member_id !== ""
+  ) {
+    const parsedMemberId = parsePositiveId(family_member_id);
+    if (!parsedMemberId) {
+      throw new AppError(400, "Invalid family member ID.");
+    }
+    requestedFamilyMemberId = parsedMemberId;
+  }
 
   const paymentMethodCheck = validateBookingPaymentMethod(payment_method);
   if (!paymentMethodCheck.ok) {
@@ -188,10 +210,9 @@ async function createAppointment({ userId, body }) {
     throw new AppError(403, "Online video consultations are currently disabled.");
   }
 
+  const parsedDoctorId = parsePositiveId(doctor_id, { max: MAX_PG_INT4 });
   if (
-    !doctor_id ||
-    !Number.isInteger(Number(doctor_id)) ||
-    Number(doctor_id) <= 0 ||
+    !parsedDoctorId ||
     !appointment_date ||
     !appointment_time
   ) {
@@ -205,6 +226,18 @@ async function createAppointment({ userId, body }) {
     throw new AppError(400, "Invalid appointment date or time format.");
   }
 
+  let normalizedReason = null;
+  if (reason !== undefined && reason !== null && reason !== "") {
+    if (typeof reason !== "string") {
+      throw new AppError(400, "Visit reason must be text.");
+    }
+    const trimmedReason = reason.trim();
+    if (trimmedReason.length > 500) {
+      throw new AppError(400, "Visit reason must be 500 characters or fewer.");
+    }
+    normalizedReason = trimmedReason || null;
+  }
+
   const client = await defaultDb.connect();
   try {
     await client.query("BEGIN");
@@ -213,6 +246,38 @@ async function createAppointment({ userId, body }) {
     if (!patientId) {
       await client.query("ROLLBACK");
       throw new AppError(404, "Patient profile not found.");
+    }
+
+    if (requestedFamilyMemberId !== null) {
+      const familyMember = await familyMemberModel.findOwnedById(
+        { memberId: requestedFamilyMemberId, patientId, activeOnly: false },
+        client
+      );
+      if (!familyMember) {
+        await client.query("ROLLBACK");
+        throw new AppError(404, "Family member profile not found.");
+      }
+      if (!familyMember.is_active) {
+        await client.query("ROLLBACK");
+        throw new AppError(
+          400,
+          "Inactive family member profiles cannot be used for new appointments."
+        );
+      }
+      if (!familyMember.can_book_appointments) {
+        await client.query("ROLLBACK");
+        throw new AppError(
+          403,
+          "Appointment booking is disabled for this family member profile."
+        );
+      }
+      if (familyMember.consent_confirmed !== true) {
+        await client.query("ROLLBACK");
+        throw new AppError(
+          403,
+          "Guardian or family member consent confirmation is required before booking an appointment."
+        );
+      }
     }
 
     const doctorId = Number(doctor_id);
@@ -244,9 +309,10 @@ async function createAppointment({ userId, body }) {
       {
         patientId,
         doctorId,
+        familyMemberId: requestedFamilyMemberId,
         appointmentDate: appointment_date,
         appointmentTime: appointment_time,
-        reason: reason || null,
+        reason: normalizedReason,
         assignedToken: slotReservation.assignedToken,
         consultationMode: requestedMode,
         videoProvider: videoConfig.provider,
@@ -351,8 +417,11 @@ function computeEstimatedWaitMinutes({
   return Math.max(0, (ahead + activeBuffer) * duration);
 }
 
-async function getPatientAppointments(userId) {
-  const rows = await appointmentModel.listByPatientUserId(userId);
+async function getPatientAppointments(userId, pagination = {}) {
+  const { appointments: rows, ...meta } = await appointmentModel.listByPatientUserId(userId, {
+    ...pagination,
+    withMeta: true,
+  });
   const appointments = rows.map((row) => {
     const avgConsultationMinutes = Math.max(
       5,
@@ -395,6 +464,7 @@ async function getPatientAppointments(userId) {
 
   return {
     video_feature_enabled: isVideoFeatureEnabled(),
+    ...meta,
     appointments,
   };
 }
@@ -477,18 +547,22 @@ async function cancelPatientAppointment({ userId, appointmentId }) {
   }
 }
 
-async function getDoctorAppointments(userId) {
+async function getDoctorAppointments(userId, pagination = {}) {
   const doc = await doctorModel.findByUserId(userId);
   if (!doc) {
     throw new AppError(404, "Doctor profile not found");
   }
-  const rows = await appointmentModel.listByDoctorId(doc.id);
+  const { appointments: rows, ...meta } = await appointmentModel.listByDoctorId(doc.id, {
+    ...pagination,
+    withMeta: true,
+  });
   const appointments = rows.map((row) => ({
     ...row,
     ...getDashboardVideoEligibility(row),
   }));
   return {
     video_feature_enabled: isVideoFeatureEnabled(),
+    ...meta,
     appointments,
   };
 }
@@ -898,10 +972,7 @@ async function endClinicSession(userId) {
 async function callNextPatient(userId) {
   const client = await defaultDb.connect();
   try {
-    const doc = await doctorModel.findByUserId(userId, client);
-    if (!doc) {
-      throw new AppError(404, "Doctor profile not found.");
-    }
+    const doc = await assertApprovedDoctorForQueue(userId, client);
 
     await client.query("BEGIN");
 
