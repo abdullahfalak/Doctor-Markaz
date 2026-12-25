@@ -2,7 +2,7 @@
 "use client";
 
 import Image from "next/image";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useRouter } from "next/navigation";
 import {
   API_URL,
@@ -10,9 +10,15 @@ import {
   formatTime,
   getStatusClass,
   getImageUrl,
+  mergePaginatedById,
+  resolveHasMore,
 } from "@/lib/api";
 import { AdminVerificationSection } from "@/components/AdminVerificationSection";
 import AdminPaymentsSection from "@/components/AdminPaymentsSection";
+import { AccessibleNotificationRegion } from "@/components/AccessibleNotification";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { useAccessibleNotifications } from "@/lib/notifications";
+import { useModalAccessibility } from "@/lib/useModalAccessibility";
 
 type Stats = {
   total_doctors: number;
@@ -111,8 +117,17 @@ export default function AdminDashboard() {
 
   const [stats, setStats] = useState<Stats | null>(null);
   const [doctors, setDoctors] = useState<Doctor[]>([]);
+  const [doctorsTotal, setDoctorsTotal] = useState(0);
+  const [doctorsHasMore, setDoctorsHasMore] = useState(false);
+  const [loadingMoreDoctors, setLoadingMoreDoctors] = useState(false);
   const [patients, setPatients] = useState<Patient[]>([]);
+  const [patientsTotal, setPatientsTotal] = useState(0);
+  const [patientsHasMore, setPatientsHasMore] = useState(false);
+  const [loadingMorePatients, setLoadingMorePatients] = useState(false);
   const [appointments, setAppointments] = useState<Appointment[]>([]);
+  const [appointmentsTotal, setAppointmentsTotal] = useState(0);
+  const [appointmentsHasMore, setAppointmentsHasMore] = useState(false);
+  const [loadingMoreAppointments, setLoadingMoreAppointments] = useState(false);
   const [specializations, setSpecializations] = useState<Specialization[]>([]);
   const [areas, setAreas] = useState<Area[]>([]);
 
@@ -129,6 +144,21 @@ export default function AdminDashboard() {
     ...emptyDoctorForm,
   });
   const [imagePreview, setImagePreview] = useState("");
+  const [brokenAvatarIds, setBrokenAvatarIds] = useState<Record<number, boolean>>({});
+  const blobPreviewUrlRef = useRef<string | null>(null);
+
+  const revokeBlobPreviewUrl = useCallback(() => {
+    if (blobPreviewUrlRef.current) {
+      URL.revokeObjectURL(blobPreviewUrlRef.current);
+      blobPreviewUrlRef.current = null;
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      revokeBlobPreviewUrl();
+    };
+  }, [revokeBlobPreviewUrl]);
 
   // ── Specialization management state ──────────────────────────
   const [specList, setSpecList] = useState<Specialization[]>([]);
@@ -149,6 +179,21 @@ export default function AdminDashboard() {
   const [areaError, setAreaError] = useState("");
   const [areaMessage, setAreaMessage] = useState("");
 
+  const [pendingCatalogDelete, setPendingCatalogDelete] = useState<{
+    kind: "specialization" | "area";
+    id: number;
+    name: string;
+  } | null>(null);
+  const [confirmCatalogBusy, setConfirmCatalogBusy] = useState(false);
+  const [confirmCatalogError, setConfirmCatalogError] = useState("");
+
+  const {
+    notices,
+    notifySuccess,
+    notifyError,
+    dismissNotice,
+  } = useAccessibleNotifications();
+
   // ── Delete Doctor confirmation dialog state ───────────────────
   const [deleteConfirm, setDeleteConfirm] = useState<{
     doctorId: number;
@@ -156,6 +201,12 @@ export default function AdminDashboard() {
     appointmentCount: number;
   } | null>(null);
   const [deletingDoctor, setDeletingDoctor] = useState(false);
+  const deleteCancelBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  const closeDeleteConfirm = useCallback(() => {
+    if (deletingDoctor) return;
+    setDeleteConfirm(null);
+  }, [deletingDoctor]);
 
   // ── Pilot Admin-Assisted Password Reset state ─────────────────
   const [resetTarget, setResetTarget] = useState<{
@@ -330,23 +381,116 @@ export default function AdminDashboard() {
         );
       }
 
+      const nextDoctors: Doctor[] = doctorsData.doctors || [];
+      const nextPatients: Patient[] = patientsData.patients || [];
+      const nextAppointments: Appointment[] = appointmentsData.appointments || [];
+
       setStats(statsData.stats);
-      setDoctors(doctorsData.doctors || []);
-      setPatients(patientsData.patients || []);
-      setAppointments(appointmentsData.appointments || []);
+      setDoctors(nextDoctors);
+      setDoctorsTotal(typeof doctorsData.total === "number" ? doctorsData.total : nextDoctors.length);
+      setDoctorsHasMore(resolveHasMore(doctorsData, nextDoctors.length));
+
+      setPatients(nextPatients);
+      setPatientsTotal(typeof patientsData.total === "number" ? patientsData.total : nextPatients.length);
+      setPatientsHasMore(resolveHasMore(patientsData, nextPatients.length));
+
+      setAppointments(nextAppointments);
+      setAppointmentsTotal(
+        typeof appointmentsData.total === "number" ? appointmentsData.total : nextAppointments.length
+      );
+      setAppointmentsHasMore(resolveHasMore(appointmentsData, nextAppointments.length));
     } catch (error) {
       console.error("Dashboard loading error:", error);
-      setMessage(
+      notifyError(
         error instanceof Error
           ? error.message
-          : "Dashboard data load nahi ho saka."
+          : "Unable to load dashboard data.",
+        "Dashboard Load Failed"
       );
     } finally {
       if (!silent) {
         setLoading(false);
       }
     }
-  }, [getToken, router]);
+  }, [getToken, notifyError, router]);
+
+  const loadMoreDoctors = useCallback(async () => {
+    const token = getToken();
+    if (!token || loadingMoreDoctors || !doctorsHasMore) return;
+    setLoadingMoreDoctors(true);
+    try {
+      const offset = doctors.length;
+      const res = await fetch(`${API_URL}/api/admin/doctors?offset=${offset}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setMessage(data.message || "Failed to load more doctors.");
+        return;
+      }
+      const incoming: Doctor[] = data.doctors || [];
+      setDoctors((prev) => mergePaginatedById(prev, incoming));
+      setDoctorsTotal(typeof data.total === "number" ? data.total : offset + incoming.length);
+      setDoctorsHasMore(resolveHasMore(data, offset + incoming.length));
+    } catch (err) {
+      console.error("Load more doctors error:", err);
+      setMessage("Unable to load more doctors.");
+    } finally {
+      setLoadingMoreDoctors(false);
+    }
+  }, [doctors.length, doctorsHasMore, getToken, loadingMoreDoctors]);
+
+  const loadMorePatients = useCallback(async () => {
+    const token = getToken();
+    if (!token || loadingMorePatients || !patientsHasMore) return;
+    setLoadingMorePatients(true);
+    try {
+      const offset = patients.length;
+      const res = await fetch(`${API_URL}/api/admin/patients?offset=${offset}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setMessage(data.message || "Failed to load more patients.");
+        return;
+      }
+      const incoming: Patient[] = data.patients || [];
+      setPatients((prev) => mergePaginatedById(prev, incoming));
+      setPatientsTotal(typeof data.total === "number" ? data.total : offset + incoming.length);
+      setPatientsHasMore(resolveHasMore(data, offset + incoming.length));
+    } catch (err) {
+      console.error("Load more patients error:", err);
+      setMessage("Unable to load more patients.");
+    } finally {
+      setLoadingMorePatients(false);
+    }
+  }, [getToken, loadingMorePatients, patients.length, patientsHasMore]);
+
+  const loadMoreAppointments = useCallback(async () => {
+    const token = getToken();
+    if (!token || loadingMoreAppointments || !appointmentsHasMore) return;
+    setLoadingMoreAppointments(true);
+    try {
+      const offset = appointments.length;
+      const res = await fetch(`${API_URL}/api/admin/appointments?offset=${offset}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        setMessage(data.message || "Failed to load more appointments.");
+        return;
+      }
+      const incoming: Appointment[] = data.appointments || [];
+      setAppointments((prev) => mergePaginatedById(prev, incoming));
+      setAppointmentsTotal(typeof data.total === "number" ? data.total : offset + incoming.length);
+      setAppointmentsHasMore(resolveHasMore(data, offset + incoming.length));
+    } catch (err) {
+      console.error("Load more appointments error:", err);
+      setMessage("Unable to load more appointments.");
+    } finally {
+      setLoadingMoreAppointments(false);
+    }
+  }, [appointments.length, appointmentsHasMore, getToken, loadingMoreAppointments]);
 
   const loadSpecializations = useCallback(async () => {
     const token = getToken();
@@ -420,6 +564,7 @@ export default function AdminDashboard() {
   };
 
   const resetDoctorForm = () => {
+    revokeBlobPreviewUrl();
     setDoctorForm({ ...emptyDoctorForm });
     setImagePreview("");
     setFormError("");
@@ -438,6 +583,7 @@ export default function AdminDashboard() {
   const openEditDoctor = async (doctor: Doctor) => {
     setMessage("");
     setFormError("");
+    revokeBlobPreviewUrl();
     setEditingDoctorId(doctor.id);
 
     setDoctorForm({
@@ -480,6 +626,39 @@ export default function AdminDashboard() {
     resetDoctorForm();
   };
 
+  const {
+    dialogRef: deleteDialogRef,
+    titleId: deleteTitleId,
+    descriptionId: deleteDescriptionId,
+  } = useModalAccessibility({
+    isOpen: Boolean(deleteConfirm),
+    onClose: closeDeleteConfirm,
+    disabled: deletingDoctor,
+    initialFocusRef: deleteCancelBtnRef,
+  });
+
+  const {
+    dialogRef: doctorFormDialogRef,
+    titleId: doctorFormTitleId,
+    descriptionId: doctorFormDescriptionId,
+  } = useModalAccessibility({
+    isOpen: showDoctorModal,
+    onClose: closeDoctorModal,
+    disabled: savingDoctor || uploadingImage,
+  });
+
+  const {
+    dialogRef: resetPasswordDialogRef,
+    titleId: resetPasswordTitleId,
+    descriptionId: resetPasswordDescriptionId,
+  } = useModalAccessibility({
+    isOpen: Boolean(resetTarget),
+    onClose: () => {
+      if (!resettingPassword) closeResetPasswordModal();
+    },
+    disabled: resettingPassword,
+  });
+
   const handleImageUpload = async (
     e: React.ChangeEvent<HTMLInputElement>
   ) => {
@@ -497,26 +676,29 @@ export default function AdminDashboard() {
     ];
 
     if (!allowedTypes.includes(file.type)) {
-      setFormError("Sirf JPG, JPEG, PNG aur WEBP images allowed hain.");
+      setFormError("Only JPG, JPEG, PNG, and WEBP images are allowed.");
       e.target.value = "";
       return;
     }
 
     if (file.size > 5 * 1024 * 1024) {
-      setFormError("Image ka size 5 MB se kam hona chahiye.");
+      setFormError("Image size must be less than 5 MB.");
       e.target.value = "";
       return;
     }
 
-    const previewUrl = URL.createObjectURL(file);
-    setImagePreview(previewUrl);
-
     const token = getToken();
 
     if (!token) {
+      e.target.value = "";
       router.push("/login");
       return;
     }
+
+    const previewUrl = URL.createObjectURL(file);
+    revokeBlobPreviewUrl();
+    blobPreviewUrlRef.current = previewUrl;
+    setImagePreview(previewUrl);
 
     try {
       setUploadingImage(true);
@@ -543,14 +725,15 @@ export default function AdminDashboard() {
         profile_image: data.imageUrl || "",
       }));
 
-      setMessage("Profile image upload ho gayi hai.");
+      setMessage("Profile image uploaded successfully.");
     } catch (error) {
       console.error("Image upload error:", error);
       setFormError(
         error instanceof Error
           ? error.message
-          : "Image upload nahi ho saki."
+          : "Unable to upload image."
       );
+      revokeBlobPreviewUrl();
       setImagePreview("");
     } finally {
       setUploadingImage(false);
@@ -578,13 +761,13 @@ export default function AdminDashboard() {
       !doctorForm.area_id
     ) {
       setFormError(
-        "Doctor name, phone, specialization aur area required hain."
+        "Doctor name, phone, specialization, and area are required."
       );
       return;
     }
 
     if (editingDoctorId === null && !doctorForm.password.trim()) {
-      setFormError("Naye doctor ke liye password required hai.");
+      setFormError("Password is required for a new doctor.");
       return;
     }
 
@@ -592,12 +775,12 @@ export default function AdminDashboard() {
       editingDoctorId === null &&
       doctorForm.password.length < 6
     ) {
-      setFormError("Password kam az kam 6 characters ka hona chahiye.");
+      setFormError("Password must be at least 6 characters long.");
       return;
     }
 
     if (uploadingImage) {
-      setFormError("Image upload complete hone ka intezar karein.");
+      setFormError("Please wait for the image upload to finish.");
       return;
     }
 
@@ -656,8 +839,8 @@ export default function AdminDashboard() {
   throw new Error(
     data.error || data.message ||
       (isEditing
-        ? "Doctor update nahi ho saka."
-        : "Doctor add nahi ho saka.")
+        ? "Unable to update doctor."
+        : "Unable to add doctor.")
   );
 }
 
@@ -667,8 +850,8 @@ export default function AdminDashboard() {
 
       setMessage(
         isEditing
-          ? "Doctor ki details successfully update ho gayi hain."
-          : "Doctor successfully add ho gaya hai. Abhi verification pending hai."
+          ? "Doctor details updated successfully."
+          : "Doctor added successfully. Verification is currently pending."
       );
 
       await loadDashboard();
@@ -677,7 +860,7 @@ export default function AdminDashboard() {
       setFormError(
         error instanceof Error
           ? error.message
-          : "Server se connection nahi ho saka."
+          : "Unable to connect to the server."
       );
     } finally {
       setSavingDoctor(false);
@@ -707,19 +890,20 @@ export default function AdminDashboard() {
         throw new Error(data.message || "Verification action failed.");
       }
 
-      setMessage(
-        verify
-          ? "Doctor successfully verify ho gaya."
-          : "Doctor ki verification remove ho gayi."
-      );
+      const verifySuccessText = verify
+        ? "Doctor verified successfully."
+        : "Doctor verification removed.";
+      setMessage(verifySuccessText);
+      notifySuccess(verifySuccessText, "Doctor Verification");
 
       await loadDashboard();
     } catch (error) {
       console.error("Verify doctor error:", error);
-      alert(
+      notifyError(
         error instanceof Error
           ? error.message
-          : "Server se connection nahi ho saka."
+          : "Unable to connect to the server.",
+        "Verification Update Failed"
       );
     }
   };
@@ -750,14 +934,16 @@ export default function AdminDashboard() {
         throw new Error(data.message || "Status update failed.");
       }
 
-      setMessage("Appointment status update ho gaya.");
+      setMessage("Appointment status updated.");
+      notifySuccess("Appointment status updated.", "Appointments");
       await loadDashboard();
     } catch (error) {
       console.error("Appointment update error:", error);
-      alert(
+      notifyError(
         error instanceof Error
           ? error.message
-          : "Server se connection nahi ho saka."
+          : "Unable to connect to the server.",
+        "Appointment Update Failed"
       );
     }
   };
@@ -850,29 +1036,14 @@ export default function AdminDashboard() {
     }
   };
 
-  const deleteSpecialization = async (id: number, name: string) => {
-    if (!confirm(`Delete specialization "${name}"? This cannot be undone.`))
-      return;
-
+  const deleteSpecialization = (id: number, name: string) => {
     const token = getToken();
     if (!token) return;
 
     setSpecError("");
     setSpecMessage("");
-
-    try {
-      const res = await fetch(`${API_URL}/api/admin/specializations/${id}`, {
-        method: "DELETE",
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.message || "Failed to delete.");
-      setSpecMessage(data.message);
-      await loadSpecializations();
-      await loadDoctorFormData();
-    } catch (err) {
-      setSpecError(err instanceof Error ? err.message : "Server error.");
-    }
+    setConfirmCatalogError("");
+    setPendingCatalogDelete({ kind: "specialization", id, name });
   };
 
   // ═══════════════════════════════════════════════════════════
@@ -972,16 +1143,58 @@ export default function AdminDashboard() {
     }
   };
 
-  const deleteArea = async (id: number, name: string) => {
-    if (!confirm(`Delete area "${name}"? This cannot be undone.`)) return;
-
+  const deleteArea = (id: number, name: string) => {
     const token = getToken();
     if (!token) return;
 
     setAreaError("");
     setAreaMessage("");
-    setDeletingAreaId(id);
+    setConfirmCatalogError("");
+    setPendingCatalogDelete({ kind: "area", id, name });
+  };
 
+  const executeCatalogDelete = async () => {
+    if (!pendingCatalogDelete || confirmCatalogBusy) return;
+
+    const token = getToken();
+    if (!token) {
+      setPendingCatalogDelete(null);
+      router.push("/login");
+      return;
+    }
+
+    const { kind, id } = pendingCatalogDelete;
+    setConfirmCatalogBusy(true);
+    setConfirmCatalogError("");
+
+    if (kind === "specialization") {
+      setSpecError("");
+      setSpecMessage("");
+      try {
+        const res = await fetch(`${API_URL}/api/admin/specializations/${id}`, {
+          method: "DELETE",
+          headers: { Authorization: `Bearer ${token}` },
+        });
+        const data = await res.json();
+        if (!res.ok) throw new Error(data.message || "Failed to delete.");
+        setSpecMessage(data.message);
+        setPendingCatalogDelete(null);
+        notifySuccess(data.message || "Specialization deleted.", "Specializations");
+        await loadSpecializations();
+        await loadDoctorFormData();
+      } catch (err) {
+        const errMsg = err instanceof Error ? err.message : "Server error.";
+        setSpecError(errMsg);
+        setConfirmCatalogError(errMsg);
+      } finally {
+        setConfirmCatalogBusy(false);
+      }
+      return;
+    }
+
+    setAreaError("");
+    setAreaMessage("");
+    setDeletingAreaId(id);
     try {
       const res = await fetch(`${API_URL}/api/admin/areas/${id}`, {
         method: "DELETE",
@@ -990,12 +1203,17 @@ export default function AdminDashboard() {
       const data = await res.json();
       if (!res.ok) throw new Error(data.message || "Failed to delete.");
       setAreaMessage(data.message);
+      setPendingCatalogDelete(null);
+      notifySuccess(data.message || "Area deleted.", "Areas");
       await loadAreas();
       await loadDoctorFormData();
     } catch (err) {
-      setAreaError(err instanceof Error ? err.message : "Server error.");
+      const errMsg = err instanceof Error ? err.message : "Server error.";
+      setAreaError(errMsg);
+      setConfirmCatalogError(errMsg);
     } finally {
       setDeletingAreaId(null);
+      setConfirmCatalogBusy(false);
     }
   };
 
@@ -1046,7 +1264,7 @@ export default function AdminDashboard() {
    * Safe for any doctor — preserves all records.
    */
   const deactivateDoctor = async () => {
-    if (!deleteConfirm) return;
+    if (!deleteConfirm || deletingDoctor) return;
 
     const token = getToken();
     if (!token) { router.push("/login"); return; }
@@ -1062,9 +1280,13 @@ export default function AdminDashboard() {
 
       setDeleteConfirm(null);
       setMessage(data.message);
+      notifySuccess(data.message || "Doctor deactivated.", "Doctor Management");
       await loadDashboard();
     } catch (err) {
-      setMessage(err instanceof Error ? err.message : "Server error.");
+      notifyError(
+        err instanceof Error ? err.message : "Server error.",
+        "Deactivation Failed"
+      );
       setDeleteConfirm(null);
     } finally {
       setDeletingDoctor(false);
@@ -1076,7 +1298,7 @@ export default function AdminDashboard() {
    * Backend enforces the same rule independently.
    */
   const permanentlyDeleteDoctor = async () => {
-    if (!deleteConfirm) return;
+    if (!deleteConfirm || deletingDoctor) return;
 
     const token = getToken();
     if (!token) { router.push("/login"); return; }
@@ -1092,9 +1314,13 @@ export default function AdminDashboard() {
 
       setDeleteConfirm(null);
       setMessage(data.message);
+      notifySuccess(data.message || "Doctor permanently deleted.", "Doctor Management");
       await loadDashboard();
     } catch (err) {
-      setMessage(err instanceof Error ? err.message : "Server error.");
+      notifyError(
+        err instanceof Error ? err.message : "Server error.",
+        "Deletion Failed"
+      );
       setDeleteConfirm(null);
     } finally {
       setDeletingDoctor(false);
@@ -1116,12 +1342,43 @@ export default function AdminDashboard() {
             Loading Admin Dashboard...
           </p>
         </div>
-      </main>
+        <ConfirmDialog
+        isOpen={Boolean(pendingCatalogDelete)}
+        title={
+          pendingCatalogDelete?.kind === "specialization"
+            ? "Delete Specialization"
+            : "Delete Area"
+        }
+        message={
+          pendingCatalogDelete?.kind === "specialization"
+            ? `Delete specialization "${pendingCatalogDelete.name}"? This cannot be undone.`
+            : pendingCatalogDelete
+            ? `Delete area "${pendingCatalogDelete.name}"? This cannot be undone.`
+            : ""
+        }
+        confirmLabel={
+          pendingCatalogDelete?.kind === "specialization"
+            ? "Delete Specialization"
+            : "Delete Area"
+        }
+        loadingLabel="Deleting..."
+        variant="destructive"
+        loading={confirmCatalogBusy}
+        error={confirmCatalogError}
+        onCancel={() => {
+          if (confirmCatalogBusy) return;
+          setPendingCatalogDelete(null);
+          setConfirmCatalogError("");
+        }}
+        onConfirm={executeCatalogDelete}
+      />
+    </main>
     );
   }
 
   return (
     <main className="min-h-screen bg-[#F8FAFC] text-[#1E293B] antialiased pb-16">
+      <AccessibleNotificationRegion notices={notices} onDismiss={dismissNotice} />
       <header className="sticky top-0 z-20 border-b border-slate-200/80 bg-white/95 backdrop-blur-md shadow-xs">
         <div className="mx-auto flex max-w-7xl items-center justify-between px-4 sm:px-6 py-3 sm:py-4">
           <div className="flex items-center gap-2.5 min-w-0">
@@ -1200,9 +1457,9 @@ export default function AdminDashboard() {
           ].map((item) => (
             <div key={item.label} className="rounded-xl sm:rounded-2xl border border-slate-200/80 bg-white p-3.5 sm:p-5 shadow-2xs">
               <p className="text-[11px] sm:text-xs font-bold uppercase tracking-wider text-slate-500 truncate">{item.label}</p>
-              <h2 className={`mt-1 sm:mt-2 text-xl sm:text-3xl font-black ${item.color}`}>
+              <p className={`mt-1 sm:mt-2 text-xl sm:text-3xl font-black ${item.color}`}>
                 {item.value}
-              </h2>
+              </p>
             </div>
           ))}
         </section>
@@ -1227,7 +1484,7 @@ export default function AdminDashboard() {
                 Doctor Management
               </h2>
               <p className="mt-0.5 text-xs text-slate-500">
-                Doctors ko add, edit aur verify karein.
+                Add, edit, and verify doctor profiles.
               </p>
             </div>
 
@@ -1274,13 +1531,20 @@ export default function AdminDashboard() {
                     <tr key={doctor.id} className="hover:bg-slate-50/70 transition">
                       <td className="px-4 sm:px-6 py-3.5">
                         <div className="flex items-center gap-3">
-                          {getImageUrl(doctor.profile_image) ? (
+                          {getImageUrl(doctor.profile_image) && !brokenAvatarIds[doctor.id] ? (
                             <Image
                               src={getImageUrl(doctor.profile_image)!}
                               alt={doctor.name}
                               width={40}
                               height={40}
+                              loading="eager"
                               unoptimized
+                              onError={() =>
+                                setBrokenAvatarIds((prev) => ({
+                                  ...prev,
+                                  [doctor.id]: true,
+                                }))
+                              }
                               className="h-10 w-10 rounded-full border border-teal-200/60 object-cover shrink-0"
                             />
                           ) : (
@@ -1382,6 +1646,21 @@ export default function AdminDashboard() {
               </tbody>
             </table>
           </div>
+          {doctorsHasMore && (
+            <div className="border-t border-slate-100 px-4 py-4 flex flex-col sm:flex-row items-center justify-between gap-3">
+              <p className="text-xs font-medium text-slate-500">
+                Showing {doctors.length} of {doctorsTotal} doctors
+              </p>
+              <button
+                type="button"
+                onClick={() => void loadMoreDoctors()}
+                disabled={loadingMoreDoctors}
+                className="rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-4 py-2 text-xs font-bold text-[#0F766E] transition disabled:opacity-60 cursor-pointer"
+              >
+                {loadingMoreDoctors ? "Loading more doctors..." : "Load More Doctors"}
+              </button>
+            </div>
+          )}
         </section>
 
         {/* Patients */}
@@ -1455,6 +1734,21 @@ export default function AdminDashboard() {
               </tbody>
             </table>
           </div>
+          {patientsHasMore && (
+            <div className="border-t border-slate-100 px-4 py-4 flex flex-col sm:flex-row items-center justify-between gap-3">
+              <p className="text-xs font-medium text-slate-500">
+                Showing {patients.length} of {patientsTotal} patients
+              </p>
+              <button
+                type="button"
+                onClick={() => void loadMorePatients()}
+                disabled={loadingMorePatients}
+                className="rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-4 py-2 text-xs font-bold text-[#0F766E] transition disabled:opacity-60 cursor-pointer"
+              >
+                {loadingMorePatients ? "Loading more patients..." : "Load More Patients"}
+              </button>
+            </div>
+          )}
         </section>
 
         {/* Appointments */}
@@ -1464,7 +1758,7 @@ export default function AdminDashboard() {
               All Appointments
             </h2>
             <p className="mt-0.5 text-xs text-slate-500">
-              Tamam patient appointments manage karein.
+              Manage all patient appointments.
             </p>
           </div>
 
@@ -1562,6 +1856,21 @@ export default function AdminDashboard() {
               </tbody>
             </table>
           </div>
+          {appointmentsHasMore && (
+            <div className="border-t border-slate-100 px-4 py-4 flex flex-col sm:flex-row items-center justify-between gap-3">
+              <p className="text-xs font-medium text-slate-500">
+                Showing {appointments.length} of {appointmentsTotal} appointments
+              </p>
+              <button
+                type="button"
+                onClick={() => void loadMoreAppointments()}
+                disabled={loadingMoreAppointments}
+                className="rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-4 py-2 text-xs font-bold text-[#0F766E] transition disabled:opacity-60 cursor-pointer"
+              >
+                {loadingMoreAppointments ? "Loading more appointments..." : "Load More Appointments"}
+              </button>
+            </div>
+          )}
         </section>
       </div>
 
@@ -1677,8 +1986,8 @@ export default function AdminDashboard() {
                             </button>
                             <button
                               type="button"
-                              onClick={() => void deleteSpecialization(spec.id, spec.name)}
-                              className="rounded-lg bg-rose-50 px-3 py-1 text-xs font-bold text-rose-600 hover:bg-rose-100 transition"
+                              onClick={() => deleteSpecialization(spec.id, spec.name)}
+                              className="rounded-lg bg-rose-50 px-3 py-1 text-xs font-bold text-rose-600 hover:bg-rose-100 transition cursor-pointer"
                             >
                               Delete
                             </button>
@@ -1798,7 +2107,7 @@ export default function AdminDashboard() {
                             </button>
                             <button
                               type="button"
-                              onClick={() => void deleteArea(area.id, area.name)}
+                              onClick={() => deleteArea(area.id, area.name)}
                               disabled={deletingAreaId === area.id}
                               className="rounded-lg bg-rose-50 px-3 py-1 text-xs font-bold text-rose-600 hover:bg-rose-100 disabled:opacity-50 transition cursor-pointer"
                             >
@@ -1821,15 +2130,35 @@ export default function AdminDashboard() {
           DELETE / DEACTIVATE DOCTOR CONFIRMATION DIALOG
       ═══════════════════════════════════════════════ */}
       {deleteConfirm && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-md rounded-2xl sm:rounded-3xl bg-white shadow-2xl overflow-hidden">
+        <div
+          ref={deleteDialogRef}
+          tabIndex={-1}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={deleteTitleId}
+          aria-describedby={deleteDescriptionId}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) closeDeleteConfirm();
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl sm:rounded-3xl bg-white shadow-2xl overflow-hidden"
+          >
 
             {/* Header */}
             <div className="border-b border-slate-100 p-4 sm:px-6 sm:py-5">
-              <h2 className="text-lg sm:text-xl font-bold text-[#1E293B]">
+              <h2
+                id={deleteTitleId}
+                className="text-lg sm:text-xl font-bold text-[#1E293B]"
+              >
                 Remove Doctor
               </h2>
-              <p className="mt-0.5 text-xs text-slate-500">
+              <p
+                id={deleteDescriptionId}
+                className="mt-0.5 text-xs text-slate-500"
+              >
                 Choose how to remove this doctor account.
               </p>
             </div>
@@ -1879,8 +2208,9 @@ export default function AdminDashboard() {
 
                   <div className="flex flex-col-reverse sm:flex-row gap-2.5 sm:gap-3">
                     <button
+                      ref={deleteCancelBtnRef}
                       type="button"
-                      onClick={() => setDeleteConfirm(null)}
+                      onClick={() => closeDeleteConfirm()}
                       disabled={deletingDoctor}
                       className="w-full sm:flex-1 min-h-[44px] rounded-xl border border-slate-300 px-4 py-2.5 text-xs sm:text-sm font-bold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
                     >
@@ -1947,8 +2277,9 @@ export default function AdminDashboard() {
                   </div>
 
                   <button
+                    ref={deleteCancelBtnRef}
                     type="button"
-                    onClick={() => setDeleteConfirm(null)}
+                    onClick={() => closeDeleteConfirm()}
                     disabled={deletingDoctor}
                     className="w-full min-h-[44px] rounded-xl border border-slate-300 px-4 py-2.5 text-xs sm:text-sm font-bold text-slate-700 transition hover:bg-slate-50 disabled:opacity-50"
                   >
@@ -1963,17 +2294,37 @@ export default function AdminDashboard() {
 
       {/* Add / Edit Doctor Modal */}
       {showDoctorModal && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 sm:p-4">
-          <div className="max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-2xl sm:rounded-3xl bg-white shadow-2xl">
+        <div
+          ref={doctorFormDialogRef}
+          tabIndex={-1}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={doctorFormTitleId}
+          aria-describedby={doctorFormDescriptionId}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) closeDoctorModal();
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-3 sm:p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="max-h-[92vh] w-full max-w-4xl overflow-y-auto rounded-2xl sm:rounded-3xl bg-white shadow-2xl"
+          >
             <div className="sticky top-0 z-10 flex items-center justify-between border-b border-slate-100 bg-white/95 backdrop-blur-md p-4 sm:px-6 sm:py-5">
               <div>
-                <h2 className="text-lg sm:text-xl font-bold text-[#1E293B]">
+                <h2
+                  id={doctorFormTitleId}
+                  className="text-lg sm:text-xl font-bold text-[#1E293B]"
+                >
                   {editingDoctorId !== null ? "Edit Doctor" : "Add New Doctor"}
                 </h2>
-                <p className="mt-0.5 text-xs text-slate-500">
+                <p
+                  id={doctorFormDescriptionId}
+                  className="mt-0.5 text-xs text-slate-500"
+                >
                   {editingDoctorId !== null
-                    ? "Doctor ki information update karein."
-                    : "Doctor ki information enter karein."}
+                    ? "Update the doctor's information."
+                    : "Enter the doctor's information."}
                 </p>
               </div>
 
@@ -1997,10 +2348,14 @@ export default function AdminDashboard() {
 
               <div className="grid grid-cols-1 gap-4 sm:gap-5 md:grid-cols-2">
                 <div>
-                  <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
+                  <label
+                    htmlFor="admin-doctor-name"
+                    className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600"
+                  >
                     Doctor Name *
                   </label>
                   <input
+                    id="admin-doctor-name"
                     type="text"
                     name="name"
                     value={doctorForm.name}
@@ -2012,10 +2367,14 @@ export default function AdminDashboard() {
                 </div>
 
                 <div>
-                  <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
+                  <label
+                    htmlFor="admin-doctor-phone"
+                    className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600"
+                  >
                     Phone *
                   </label>
                   <input
+                    id="admin-doctor-phone"
                     type="tel"
                     inputMode="tel"
                     name="phone"
@@ -2028,10 +2387,14 @@ export default function AdminDashboard() {
                 </div>
 
                 <div>
-                  <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
+                  <label
+                    htmlFor="admin-doctor-email"
+                    className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600"
+                  >
                     Email
                   </label>
                   <input
+                    id="admin-doctor-email"
                     type="email"
                     name="email"
                     value={doctorForm.email}
@@ -2043,10 +2406,14 @@ export default function AdminDashboard() {
 
                 {editingDoctorId === null && (
                   <div>
-                    <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
+                    <label
+                      htmlFor="admin-doctor-password"
+                      className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600"
+                    >
                       Password *
                     </label>
                     <input
+                      id="admin-doctor-password"
                       type="password"
                       name="password"
                       value={doctorForm.password}
@@ -2060,10 +2427,14 @@ export default function AdminDashboard() {
                 )}
 
                 <div>
-                  <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
+                  <label
+                    htmlFor="admin-doctor-specialization"
+                    className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600"
+                  >
                     Specialization *
                   </label>
                   <select
+                    id="admin-doctor-specialization"
                     name="specialization_id"
                     value={doctorForm.specialization_id}
                     onChange={handleDoctorInput}
@@ -2080,10 +2451,14 @@ export default function AdminDashboard() {
                 </div>
 
                 <div>
-                  <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
+                  <label
+                    htmlFor="admin-doctor-area"
+                    className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600"
+                  >
                     Peshawar Area *
                   </label>
                   <select
+                    id="admin-doctor-area"
                     name="area_id"
                     value={doctorForm.area_id}
                     onChange={handleDoctorInput}
@@ -2100,10 +2475,14 @@ export default function AdminDashboard() {
                 </div>
 
                 <div>
-                  <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
+                  <label
+                    htmlFor="admin-doctor-qualification"
+                    className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600"
+                  >
                     Qualification
                   </label>
                   <input
+                    id="admin-doctor-qualification"
                     type="text"
                     name="qualification"
                     value={doctorForm.qualification}
@@ -2114,10 +2493,14 @@ export default function AdminDashboard() {
                 </div>
 
                 <div>
-                  <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
+                  <label
+                    htmlFor="admin-doctor-experience"
+                    className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600"
+                  >
                     Experience (Years)
                   </label>
                   <input
+                    id="admin-doctor-experience"
                     type="number"
                     name="experience"
                     value={doctorForm.experience}
@@ -2129,10 +2512,14 @@ export default function AdminDashboard() {
                 </div>
 
                 <div>
-                  <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
+                  <label
+                    htmlFor="admin-doctor-fee"
+                    className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600"
+                  >
                     Consultation Fee (Rs.)
                   </label>
                   <input
+                    id="admin-doctor-fee"
                     type="number"
                     name="consultation_fee"
                     value={doctorForm.consultation_fee}
@@ -2144,10 +2531,14 @@ export default function AdminDashboard() {
                 </div>
 
                 <div>
-                  <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
+                  <label
+                    htmlFor="admin-doctor-clinic-name"
+                    className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600"
+                  >
                     Clinic Name
                   </label>
                   <input
+                    id="admin-doctor-clinic-name"
                     type="text"
                     name="clinic_name"
                     value={doctorForm.clinic_name}
@@ -2158,10 +2549,14 @@ export default function AdminDashboard() {
                 </div>
 
                 <div className="md:col-span-2">
-                  <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
+                  <label
+                    htmlFor="admin-doctor-address"
+                    className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600"
+                  >
                     Clinic Address
                   </label>
                   <input
+                    id="admin-doctor-address"
                     type="text"
                     name="address"
                     value={doctorForm.address}
@@ -2172,7 +2567,10 @@ export default function AdminDashboard() {
                 </div>
 
                 <div className="md:col-span-2">
-                  <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
+                  <label
+                    htmlFor="doctor-profile-image"
+                    className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600"
+                  >
                     Doctor Profile Image
                   </label>
 
@@ -2203,11 +2601,11 @@ export default function AdminDashboard() {
                           className="block w-full text-xs sm:text-sm text-slate-700 file:mr-3 file:rounded-xl file:border-0 file:bg-[#0F766E] file:px-4 file:py-2.5 file:font-bold file:text-white hover:file:bg-[#115E59] cursor-pointer"
                         />
                         <p className="mt-2 text-xs text-slate-500">
-                          JPG, JPEG, PNG ya WEBP. Maximum 5 MB.
+                          JPG, JPEG, PNG, or WEBP. Maximum 5 MB.
                         </p>
                         {uploadingImage && (
                           <p className="mt-1.5 text-xs font-semibold text-[#0F766E]">
-                            Image upload ho rahi hai...
+                            Uploading image...
                           </p>
                         )}
                         {doctorForm.profile_image && !uploadingImage && (
@@ -2221,15 +2619,19 @@ export default function AdminDashboard() {
                 </div>
 
                 <div className="md:col-span-2">
-                  <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
+                  <label
+                    htmlFor="admin-doctor-bio"
+                    className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600"
+                  >
                     Doctor Bio
                   </label>
                   <textarea
+                    id="admin-doctor-bio"
                     name="bio"
                     value={doctorForm.bio}
                     onChange={handleDoctorInput}
                     rows={4}
-                    placeholder="Doctor ke bare mein mukhtasar taaruf..."
+                    placeholder="Brief introduction about the doctor..."
                     className="w-full resize-y rounded-xl border border-slate-300 px-4 py-3 text-base sm:text-sm text-[#1E293B] focus:outline-none focus:border-[#0F766E] focus:ring-2 focus:ring-teal-100"
                   />
                 </div>
@@ -2237,8 +2639,8 @@ export default function AdminDashboard() {
 
               {editingDoctorId === null && (
                 <div className="mt-5 rounded-xl border border-amber-200 bg-amber-50 p-3.5 text-xs text-amber-800">
-                  <strong>Note:</strong> Naya doctor pehle Pending hoga.
-                  Information check karne ke baad aap usay Verify kar sakte hain.
+                  <strong>Note:</strong> New doctors start in Pending status.
+                  You can verify the doctor after reviewing their information.
                 </div>
               )}
 
@@ -2274,14 +2676,36 @@ export default function AdminDashboard() {
       )}
 
       {resetTarget && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
-          <div className="w-full max-w-md rounded-2xl sm:rounded-3xl bg-white shadow-2xl overflow-hidden">
+        <div
+          ref={resetPasswordDialogRef}
+          tabIndex={-1}
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby={resetPasswordTitleId}
+          aria-describedby={resetPasswordDescriptionId}
+          onClick={(e) => {
+            if (e.target === e.currentTarget && !resettingPassword) {
+              closeResetPasswordModal();
+            }
+          }}
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="w-full max-w-md rounded-2xl sm:rounded-3xl bg-white shadow-2xl overflow-hidden"
+          >
             <div className="border-b border-slate-100 p-4 sm:px-6 sm:py-5 flex items-center justify-between gap-3">
               <div>
-                <h2 className="text-lg font-bold text-[#1E293B]">
+                <h2
+                  id={resetPasswordTitleId}
+                  className="text-lg font-bold text-[#1E293B]"
+                >
                   Pilot Account Password Reset
                 </h2>
-                <p className="mt-0.5 text-xs text-slate-500">
+                <p
+                  id={resetPasswordDescriptionId}
+                  className="mt-0.5 text-xs text-slate-500"
+                >
                   Set a temporary password for {resetTarget.name} ({resetTarget.role}).
                 </p>
               </div>
@@ -2309,10 +2733,14 @@ export default function AdminDashboard() {
               </div>
 
               <div>
-                <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
+                <label
+                  htmlFor="admin-reset-temp-password"
+                  className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600"
+                >
                   Temporary Password *
                 </label>
                 <input
+                  id="admin-reset-temp-password"
                   type="password"
                   value={resetTempPassword}
                   onChange={(e) => setResetTempPassword(e.target.value)}
@@ -2324,10 +2752,14 @@ export default function AdminDashboard() {
               </div>
 
               <div>
-                <label className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600">
+                <label
+                  htmlFor="admin-reset-confirm-password"
+                  className="mb-1.5 block text-xs font-bold uppercase tracking-wider text-slate-600"
+                >
                   Confirm Temporary Password *
                 </label>
                 <input
+                  id="admin-reset-confirm-password"
                   type="password"
                   value={resetConfirmPassword}
                   onChange={(e) => setResetConfirmPassword(e.target.value)}
@@ -2359,6 +2791,36 @@ export default function AdminDashboard() {
           </div>
         </div>
       )}
+      <ConfirmDialog
+        isOpen={Boolean(pendingCatalogDelete)}
+        title={
+          pendingCatalogDelete?.kind === "specialization"
+            ? "Delete Specialization"
+            : "Delete Area"
+        }
+        message={
+          pendingCatalogDelete?.kind === "specialization"
+            ? `Delete specialization "${pendingCatalogDelete.name}"? This cannot be undone.`
+            : pendingCatalogDelete
+            ? `Delete area "${pendingCatalogDelete.name}"? This cannot be undone.`
+            : ""
+        }
+        confirmLabel={
+          pendingCatalogDelete?.kind === "specialization"
+            ? "Delete Specialization"
+            : "Delete Area"
+        }
+        loadingLabel="Deleting..."
+        variant="destructive"
+        loading={confirmCatalogBusy}
+        error={confirmCatalogError}
+        onCancel={() => {
+          if (confirmCatalogBusy) return;
+          setPendingCatalogDelete(null);
+          setConfirmCatalogError("");
+        }}
+        onConfirm={executeCatalogDelete}
+      />
     </main>
   );
 }

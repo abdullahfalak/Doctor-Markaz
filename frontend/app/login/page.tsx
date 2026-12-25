@@ -3,7 +3,7 @@
 import { useState, Suspense } from "react";
 import Link from "next/link";
 import { useRouter, useSearchParams } from "next/navigation";
-import { API_URL } from "@/lib/api";
+import { API_URL, sanitizeInternalRedirect } from "@/lib/api";
 
 // ==========================================
 // Professional SVG Icons (Lucide-Style)
@@ -121,9 +121,7 @@ function LoginForm() {
       } else if (data.user.role === "doctor") {
         router.push("/doctor-dashboard");
       } else {
-        router.push(
-          redirect ? decodeURIComponent(redirect) : "/dashboard"
-        );
+        router.push(sanitizeInternalRedirect(redirect, "/dashboard"));
       }
     } catch (err) {
       console.error(err);

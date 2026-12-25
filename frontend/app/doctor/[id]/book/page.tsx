@@ -13,6 +13,11 @@ import {
   getTodayString,
   isValidFutureOrTodayPktDate,
 } from "@/lib/api";
+import {
+  formatRelationshipLabel,
+  listPatientFamilyMembers,
+  type FamilyMember,
+} from "@/lib/clinicalApi";
 
 type LiveQueueSummary = {
   is_clinic_open: boolean;
@@ -147,6 +152,9 @@ function BookAppointmentContent() {
   const [loadingAvailability, setLoadingAvailability] = useState(true);
 
   const [booking, setBooking] = useState(false);
+  const [familyMembers, setFamilyMembers] = useState<FamilyMember[]>([]);
+  const [loadingFamilyMembers, setLoadingFamilyMembers] = useState(false);
+  const [selectedBookingFor, setSelectedBookingFor] = useState<string>("self");
 
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -310,6 +318,39 @@ function BookAppointmentContent() {
       void fetchLiveQueueStatus();
     });
   }, [fetchLiveQueueStatus]);
+
+  useEffect(() => {
+    const token = typeof window !== "undefined" ? localStorage.getItem("doctorMarkazToken") : null;
+    const rawUser = typeof window !== "undefined" ? localStorage.getItem("doctorMarkazUser") : null;
+    if (!token || !rawUser) return;
+    try {
+      const parsed = JSON.parse(rawUser);
+      if (parsed?.role !== "patient") return;
+    } catch {
+      return;
+    }
+
+    const controller = new AbortController();
+    void Promise.resolve().then(async () => {
+      setLoadingFamilyMembers(true);
+      const res = await listPatientFamilyMembers({ includeInactive: false, signal: controller.signal });
+      setLoadingFamilyMembers(false);
+      if (res.ok) {
+        setFamilyMembers(res.data.members || []);
+      }
+    });
+    return () => controller.abort();
+  }, []);
+
+  const bookableFamilyMembers = useMemo(
+    () => familyMembers.filter((m) => m.is_active && m.can_book_appointments),
+    [familyMembers]
+  );
+
+  const nonBookableActiveMembers = useMemo(
+    () => familyMembers.filter((m) => m.is_active && !m.can_book_appointments),
+    [familyMembers]
+  );
 
   // ==========================================
   // Today's Date (Pakistan Standard Time - Asia/Karachi)
@@ -662,6 +703,9 @@ function BookAppointmentContent() {
         },
         body: JSON.stringify({
           doctor_id: Number(doctorId),
+          ...(selectedBookingFor !== "self"
+            ? { family_member_id: Number(selectedBookingFor) }
+            : {}),
           appointment_date: date,
           appointment_time: time,
           reason: reason,
@@ -706,10 +750,19 @@ function BookAppointmentContent() {
       const refText = data.appointment?.payment_reference
         ? ` Reference: ${data.appointment.payment_reference}.`
         : "";
+      const bookedMember =
+        data.appointment?.family_member_id
+          ? bookableFamilyMembers.find(
+              (m) => Number(m.id) === Number(data.appointment.family_member_id)
+            )
+          : null;
+      const recipientText = bookedMember
+        ? `For ${bookedMember.full_name} (${formatRelationshipLabel(bookedMember.relationship)}). `
+        : "For Myself. ";
       setMessage(
         tokenNum
-          ? `${bookedMode} booked successfully! Your Queue Token is #${tokenNum}. Consultation Fee: ${feeText} (Cash at Clinic — Pending).${refText}`
-          : `${bookedMode} booked successfully! Consultation Fee: ${feeText}.${refText}`
+          ? `${bookedMode} booked successfully! ${recipientText}Your Queue Token is #${tokenNum}. Consultation Fee: ${feeText} (Cash at Clinic — Pending).${refText}`
+          : `${bookedMode} booked successfully! ${recipientText}Consultation Fee: ${feeText}.${refText}`
       );
 
       setDate("");
@@ -826,7 +879,9 @@ function BookAppointmentContent() {
               {doctor?.specialization}
             </p>
 
-            <p className="text-xs sm:text-sm text-slate-500 mt-1">📍 {doctor?.area}, Khyber Pakhtunkhwa</p>
+            <p className="text-xs sm:text-sm text-slate-500 mt-1">
+              📍 {doctor?.area ? `${doctor.area}, Peshawar` : "Peshawar"}
+            </p>
 
             <p className="text-sm sm:text-base text-slate-800 font-bold mt-3">
               Consultation Fee: <span className="text-[#0F766E]">Rs. {parseFloat(doctor?.consultation_fee || "0").toLocaleString()}</span>
@@ -908,6 +963,36 @@ function BookAppointmentContent() {
 
           {/* Form */}
           <form onSubmit={handleBooking} className="space-y-5 sm:space-y-6">
+            {/* Family Member Selection */}
+            <div className="rounded-2xl border border-slate-200/80 bg-slate-50/70 p-4 space-y-2.5">
+              <label
+                htmlFor="booking-for-select"
+                className="block text-xs font-bold uppercase tracking-wider text-slate-600"
+              >
+                Who is this appointment for?
+              </label>
+              <select
+                id="booking-for-select"
+                value={selectedBookingFor}
+                onChange={(e) => setSelectedBookingFor(e.target.value)}
+                disabled={loadingFamilyMembers}
+                className="w-full rounded-xl border border-slate-300 bg-white px-4 py-3 text-sm font-semibold text-[#1E293B] outline-none transition focus:border-[#0F766E] focus:ring-4 focus:ring-teal-500/10"
+              >
+                <option value="self">Myself (My Own Patient Profile)</option>
+                {bookableFamilyMembers.map((member) => (
+                  <option key={member.id} value={String(member.id)}>
+                    {member.full_name} ({formatRelationshipLabel(member.relationship)})
+                  </option>
+                ))}
+              </select>
+              {nonBookableActiveMembers.length > 0 && (
+                <p className="text-[11px] text-slate-500 leading-relaxed">
+                  Note: {nonBookableActiveMembers.map((m) => m.full_name).join(", ")}{" "}
+                  currently have appointment booking permission disabled in Family Members settings.
+                </p>
+              )}
+            </div>
+
             {/* Consultation Mode */}
             <div>
               <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-2">

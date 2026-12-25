@@ -4,6 +4,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
 import Link from "next/link";
 import { API_URL, formatDate, formatTime } from "@/lib/api";
+import { createAdaptivePoller, type PollTickOutcome } from "@/lib/polling";
 import {
   VideoCallRoom,
   VideoLiveStatusUpdate,
@@ -76,6 +77,7 @@ export default function VideoConsultationPage() {
   const params = useParams();
   const router = useRouter();
   const appointmentId = Number(params.appointmentId);
+  const isValidAppointmentId = Number.isInteger(appointmentId) && appointmentId > 0;
 
   const [role, setRole] = useState<string>("");
   const [loading, setLoading] = useState(true);
@@ -97,7 +99,7 @@ export default function VideoConsultationPage() {
   const activeAbortRef = useRef<AbortController | null>(null);
 
   const fetchSession = useCallback(
-    async (silent = false) => {
+    async (silent = false, externalSignal?: AbortSignal): Promise<PollTickOutcome> => {
       const token =
         typeof window !== "undefined" ? localStorage.getItem("doctorMarkazToken") : null;
       const rawUser =
@@ -107,7 +109,7 @@ export default function VideoConsultationPage() {
         router.push(
           `/login?redirect=${encodeURIComponent(`/consultation/${appointmentId}`)}`
         );
-        return;
+        return { status: "stop" };
       }
 
       try {
@@ -115,7 +117,7 @@ export default function VideoConsultationPage() {
         setRole(parsedUser.role || "");
       } catch {
         router.push("/login");
-        return;
+        return { status: "stop" };
       }
 
       if (!silent) {
@@ -126,6 +128,15 @@ export default function VideoConsultationPage() {
       activeAbortRef.current?.abort();
       const controller = new AbortController();
       activeAbortRef.current = controller;
+
+      const onExternalAbort = () => controller.abort();
+      if (externalSignal) {
+        if (externalSignal.aborted) {
+          controller.abort();
+          return { status: "ok" };
+        }
+        externalSignal.addEventListener("abort", onExternalAbort, { once: true });
+      }
 
       try {
         const res = await fetch(
@@ -139,19 +150,29 @@ export default function VideoConsultationPage() {
         );
 
         if (controller.signal.aborted || reqId !== latestSessionReqRef.current) {
-          return;
+          return { status: "ok" };
         }
 
         if (res.status === 401) {
           localStorage.removeItem("doctorMarkazToken");
           localStorage.removeItem("doctorMarkazUser");
           router.push("/login");
-          return;
+          return { status: "stop" };
         }
 
-        const data = await res.json();
+        if (res.status === 429) {
+          const retryAfterHeader = res.headers.get("Retry-After");
+          if (silent) {
+            setActionFeedback("Live lobby refresh paused briefly due to high request volume.");
+          } else {
+            setErrorMessage("Too many requests. Please wait a moment and try again.");
+          }
+          return { status: "rate_limited", retryAfterHeader };
+        }
+
+        const data = await res.json().catch(() => ({}));
         if (controller.signal.aborted || reqId !== latestSessionReqRef.current) {
-          return;
+          return { status: "ok" };
         }
 
         if (!res.ok || !data.success) {
@@ -162,7 +183,13 @@ export default function VideoConsultationPage() {
           setAppointment(data.appointment || null);
           setJoinWindow(data.joinWindow || null);
           setSession(null);
-          return;
+
+          const isWaitingForWindow = data.code === "TOO_EARLY";
+          const isTerminalStatus =
+            !isWaitingForWindow && res.status >= 400 && res.status < 500;
+          return isTerminalStatus
+            ? { status: "stop" }
+            : { status: "error", retryable: true };
         }
 
         setErrorCode("");
@@ -170,14 +197,17 @@ export default function VideoConsultationPage() {
         setAppointment(data.appointment);
         setSession(data.session);
         setJoinWindow(data.joinWindow || null);
+        return { status: "ok" };
       } catch (err) {
         if ((err as { name?: string })?.name === "AbortError") {
-          return;
+          return { status: "ok" };
         }
         if (!silent && reqId === latestSessionReqRef.current) {
           setErrorMessage("Unable to connect to the Doctor Markaz server.");
         }
+        return { status: "error", retryable: true };
       } finally {
+        externalSignal?.removeEventListener("abort", onExternalAbort);
         if (!silent && !controller.signal.aborted && reqId === latestSessionReqRef.current) {
           setLoading(false);
         }
@@ -187,33 +217,39 @@ export default function VideoConsultationPage() {
   );
 
   useEffect(() => {
-    if (Number.isInteger(appointmentId) && appointmentId > 0) {
-      void Promise.resolve().then(() => fetchSession(false));
+    if (!isValidAppointmentId) {
+      return undefined;
     }
+    void Promise.resolve().then(() => fetchSession(false));
     return () => {
       activeAbortRef.current?.abort();
     };
-  }, [appointmentId, fetchSession]);
+  }, [isValidAppointmentId, fetchSession]);
 
-  // Poll lobby status only while page is visible and active call socket is not yet mounted
+  // Poll lobby status with 429/401/terminal guards while page is visible and socket is not mounted
   useEffect(() => {
-    if (callActive) return undefined;
+    if (callActive || !isValidAppointmentId) return undefined;
+
+    const poller = createAdaptivePoller({
+      intervalMs: 6000,
+      baseBackoffMs: 6000,
+      runImmediately: false,
+      onPoll: (signal) => fetchSession(true, signal),
+    });
+    poller.start();
+
     const handleVisibility = () => {
       if (document.visibilityState === "visible") {
-        void fetchSession(true);
+        poller.triggerNow();
       }
     };
-    const interval = setInterval(() => {
-      if (document.visibilityState === "visible") {
-        void fetchSession(true);
-      }
-    }, 6000);
     document.addEventListener("visibilitychange", handleVisibility);
+
     return () => {
-      clearInterval(interval);
       document.removeEventListener("visibilitychange", handleVisibility);
+      poller.stop();
     };
-  }, [callActive, fetchSession]);
+  }, [callActive, isValidAppointmentId, fetchSession]);
 
   const handleLiveStatusSync = useCallback((update: VideoLiveStatusUpdate) => {
     setAppointment((prev) => {
@@ -358,6 +394,11 @@ export default function VideoConsultationPage() {
 
   const lifecycleKey = appointment?.consultation_lifecycle || "scheduled";
   const lifecycleBadge = LIFECYCLE_BADGE[lifecycleKey] || LIFECYCLE_BADGE.scheduled;
+  const effectiveLoading = isValidAppointmentId && loading;
+  const effectiveErrorCode = isValidAppointmentId ? errorCode : "INVALID_APPOINTMENT_ID";
+  const effectiveErrorMessage = isValidAppointmentId
+    ? errorMessage
+    : "Invalid video consultation link. Please open your consultation from the dashboard.";
 
   return (
     <main className="min-h-screen bg-[#F8FAFC] text-[#1E293B] antialiased">
@@ -385,23 +426,25 @@ export default function VideoConsultationPage() {
       </header>
 
       <section className="max-w-5xl mx-auto px-4 sm:px-6 py-5 sm:py-8 space-y-5">
-        {loading ? (
+        {effectiveLoading ? (
           <div className="rounded-3xl border border-slate-200 bg-white p-10 text-center shadow-sm">
             <div className="h-9 w-9 mx-auto animate-spin rounded-full border-4 border-teal-100 border-t-[#0F766E] mb-3" />
             <p className="text-sm font-semibold text-slate-600">
               Verifying video consultation authorization...
             </p>
           </div>
-        ) : errorMessage ? (
+        ) : effectiveErrorMessage ? (
           <div className="rounded-3xl border border-slate-200 bg-white p-6 sm:p-8 shadow-sm space-y-5">
             <div className="flex flex-wrap items-center gap-2">
               <span className="rounded-full bg-rose-50 border border-rose-200 px-3 py-1 text-xs font-bold text-rose-700">
-                {errorCode === "TOO_EARLY"
+                {effectiveErrorCode === "TOO_EARLY"
                   ? "Room Not Open Yet"
-                  : errorCode === "APPOINTMENT_PENDING"
+                  : effectiveErrorCode === "APPOINTMENT_PENDING"
                   ? "Awaiting Confirmation"
-                  : errorCode === "CONSULTATION_ENDED"
+                  : effectiveErrorCode === "CONSULTATION_ENDED"
                   ? "Consultation Ended"
+                  : effectiveErrorCode === "INVALID_APPOINTMENT_ID"
+                  ? "Invalid Link"
                   : "Video Room Unavailable"}
               </span>
               {appointment && (
@@ -415,7 +458,7 @@ export default function VideoConsultationPage() {
               <h1 className="text-xl sm:text-2xl font-extrabold text-[#1E293B]">
                 Cannot Enter Video Consultation
               </h1>
-              <p className="text-sm text-slate-600 mt-2 leading-relaxed">{errorMessage}</p>
+              <p className="text-sm text-slate-600 mt-2 leading-relaxed">{effectiveErrorMessage}</p>
             </div>
 
             {appointment && (

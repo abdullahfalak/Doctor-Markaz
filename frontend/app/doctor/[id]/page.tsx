@@ -3,7 +3,15 @@
 import { useEffect, useState, useCallback } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
-import { API_URL, getImageUrl, renderStars, formatTime, formatDate } from "@/lib/api";
+import {
+  API_URL,
+  getImageUrl,
+  formatTime,
+  formatDate,
+  mergePaginatedById,
+  resolveHasMore,
+} from "@/lib/api";
+import { createAdaptivePoller, type PollTickOutcome } from "@/lib/polling";
 
 type Doctor = {
   id: number;
@@ -163,33 +171,54 @@ export default function DoctorProfilePage() {
   const [totalReviews, setTotalReviews] = useState(0);
   const [averageRating, setAverageRating] = useState(0);
   const [loadingReviews, setLoadingReviews] = useState(true);
+  const [reviewsHasMore, setReviewsHasMore] = useState(false);
+  const [loadingMoreReviews, setLoadingMoreReviews] = useState(false);
 
   // Live Clinic Queue & Availability state
   const [liveQueue, setLiveQueue] = useState<LiveQueueData | null>(null);
   const [loadingQueue, setLoadingQueue] = useState(true);
   const [queueError, setQueueError] = useState("");
 
-  const fetchLiveQueue = useCallback(async (signal?: AbortSignal) => {
-    if (!doctorId) return;
+  const fetchLiveQueue = useCallback(async (signal?: AbortSignal): Promise<PollTickOutcome> => {
+    if (!doctorId) return { status: "stop" };
     try {
       const response = await fetch(`${API_URL}/api/doctors/${doctorId}/live-queue`, {
         signal,
       });
+      if (response.status === 429) {
+        if (!signal?.aborted) {
+          setQueueError("Live queue refresh paused briefly due to high request rate.");
+        }
+        return {
+          status: "rate_limited",
+          retryAfterHeader: response.headers.get("Retry-After"),
+        };
+      }
+      if (response.status === 404 || response.status === 400) {
+        if (!signal?.aborted) {
+          setQueueError("Live queue status unavailable.");
+        }
+        return { status: "stop" };
+      }
       if (response.ok) {
         const data = await response.json();
         if (data.success && !signal?.aborted) {
           setLiveQueue(data);
           setQueueError("");
         }
+        return { status: "ok" };
       } else if (!signal?.aborted) {
         setQueueError("Live queue status temporarily unavailable.");
+        return { status: "error", retryable: response.status >= 500 };
       }
+      return { status: "ok" };
     } catch (err) {
-      if ((err as { name?: string })?.name === "AbortError") return;
+      if ((err as { name?: string })?.name === "AbortError") return { status: "ok" };
       console.error("Live queue fetch error:", err);
       if (!signal?.aborted) {
         setQueueError("Unable to refresh live queue right now.");
       }
+      return { status: "error", retryable: true };
     } finally {
       if (!signal?.aborted) {
         setLoadingQueue(false);
@@ -197,33 +226,26 @@ export default function DoctorProfilePage() {
     }
   }, [doctorId]);
 
-  // Polling for live queue: every 12 seconds, paused when tab is inactive
+  // Polling for live queue: every 12 seconds with 429 backoff and visibility throttling
   useEffect(() => {
-    const controller = new AbortController();
-    const initialTimer = setTimeout(() => {
-      if (!controller.signal.aborted) {
-        void fetchLiveQueue(controller.signal);
-      }
-    }, 0);
-
-    const interval = setInterval(() => {
-      if (document.visibilityState === "visible") {
-        void fetchLiveQueue(controller.signal);
-      }
-    }, 12000);
+    const poller = createAdaptivePoller({
+      intervalMs: 12000,
+      baseBackoffMs: 12000,
+      runImmediately: true,
+      onPoll: (signal) => fetchLiveQueue(signal),
+    });
+    poller.start();
 
     const handleVisibility = () => {
       if (document.visibilityState === "visible") {
-        void fetchLiveQueue(controller.signal);
+        poller.triggerNow();
       }
     };
     document.addEventListener("visibilitychange", handleVisibility);
 
     return () => {
-      clearTimeout(initialTimer);
-      controller.abort();
-      clearInterval(interval);
       document.removeEventListener("visibilitychange", handleVisibility);
+      poller.stop();
     };
   }, [fetchLiveQueue]);
 
@@ -252,31 +274,51 @@ export default function DoctorProfilePage() {
     fetchDoctor();
   }, [doctorId]);
 
-  // Fetch reviews
-  useEffect(() => {
-    if (!doctorId) return;
-
-    const fetchReviews = async () => {
+  const fetchReviews = useCallback(
+    async (offset = 0, append = false) => {
+      if (!doctorId) return;
+      if (append) {
+        setLoadingMoreReviews(true);
+      }
       try {
+        const query = offset > 0 ? `?offset=${offset}` : "";
         const response = await fetch(
-          `${API_URL}/api/doctors/${doctorId}/reviews`
+          `${API_URL}/api/doctors/${doctorId}/reviews${query}`
         );
         const data = await response.json();
 
         if (response.ok) {
-          setReviews(data.reviews || []);
+          const incoming: Review[] = data.reviews || [];
+          setReviews((prev) => (append ? mergePaginatedById(prev, incoming) : incoming));
           setTotalReviews(data.total_reviews || 0);
           setAverageRating(data.average_rating || 0);
+          setReviewsHasMore(resolveHasMore(data, (append ? offset : 0) + incoming.length));
         }
       } catch {
         // Reviews failing silently — profile still loads
       } finally {
-        setLoadingReviews(false);
+        if (append) {
+          setLoadingMoreReviews(false);
+        } else {
+          setLoadingReviews(false);
+        }
       }
-    };
+    },
+    [doctorId]
+  );
 
-    fetchReviews();
-  }, [doctorId]);
+  // Fetch reviews
+  useEffect(() => {
+    let active = true;
+    void Promise.resolve().then(() => {
+      if (active) {
+        void fetchReviews(0, false);
+      }
+    });
+    return () => {
+      active = false;
+    };
+  }, [fetchReviews]);
 
   // Initials generator
   const getInitials = (name: string) => {
@@ -444,7 +486,7 @@ export default function DoctorProfilePage() {
                   <div className="mt-3 flex flex-wrap items-center gap-y-1.5 gap-x-4 text-xs sm:text-sm text-slate-500">
                     <div className="flex items-center gap-1.5">
                       <IconLocation className="w-4 h-4 text-slate-400 shrink-0" />
-                      <span>{doctor.area}, Khyber Pakhtunkhwa</span>
+                      <span>{doctor.area}, Peshawar</span>
                     </div>
                     <div className="flex items-center gap-1.5">
                       <IconHospital className="w-4 h-4 text-slate-400 shrink-0" />
@@ -589,7 +631,7 @@ export default function DoctorProfilePage() {
                       {doctor.clinic_name || "Private Clinic"}
                     </p>
                     <p className="text-xs text-slate-500 mt-1">
-                      {doctor.area}, KPK
+                      {doctor.area}, Peshawar
                     </p>
                   </div>
                 </div>
@@ -611,7 +653,7 @@ export default function DoctorProfilePage() {
                   </h3>
                 </div>
                 <p className="text-sm text-slate-700 leading-relaxed">
-                  {doctor.address || `${doctor.clinic_name}, ${doctor.area}, Khyber Pakhtunkhwa`}
+                  {doctor.address || `${doctor.clinic_name}, ${doctor.area}, Peshawar`}
                 </p>
                 <div className="mt-4 pt-4 border-t border-slate-100 flex items-center gap-2 text-xs font-semibold text-[#0F766E]">
                   <span>Outpatient Consultation Facility</span>
@@ -985,6 +1027,22 @@ export default function DoctorProfilePage() {
                       </div>
                     ))}
                   </div>
+
+                  {reviewsHasMore && (
+                    <div className="pt-2 flex flex-col items-center gap-2">
+                      <p className="text-xs font-medium text-slate-500">
+                        Showing {reviews.length} of {totalReviews} reviews
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => void fetchReviews(reviews.length, true)}
+                        disabled={loadingMoreReviews}
+                        className="inline-flex items-center justify-center rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-5 py-2.5 text-xs sm:text-sm font-bold text-[#0F766E] shadow-2xs transition disabled:opacity-60 cursor-pointer"
+                      >
+                        {loadingMoreReviews ? "Loading more reviews..." : "Load More Reviews"}
+                      </button>
+                    </div>
+                  )}
 
                 </div>
               )}

@@ -1,8 +1,16 @@
 "use client";
 
-import { useEffect, useState, useMemo } from "react";
+import { useEffect, useState, useRef } from "react";
 import Link from "next/link";
-import { API_URL, formatDate, formatTime, getImageUrl } from "@/lib/api";
+import { useRouter } from "next/navigation";
+import {
+  API_URL,
+  formatDate,
+  formatTime,
+  getImageUrl,
+  mergePaginatedById,
+  resolveHasMore,
+} from "@/lib/api";
 import { EmergencySosModal, IconSiren } from "@/components/EmergencySosModal";
 
 type Doctor = {
@@ -191,6 +199,7 @@ function getSpecialtyIcon(name: string, className = "w-6 h-6") {
 }
 
 export default function HomePage() {
+  const router = useRouter();
   const [doctors, setDoctors] = useState<Doctor[]>([]);
   const [areas, setAreas] = useState<Area[]>([]);
   const [specializations, setSpecializations] = useState<Specialization[]>([]);
@@ -200,12 +209,18 @@ export default function HomePage() {
   const [specialization, setSpecialization] = useState("");
 
   const [loading, setLoading] = useState(true);
+  const [loadingMoreDoctors, setLoadingMoreDoctors] = useState(false);
+  const [doctorsTotal, setDoctorsTotal] = useState(0);
+  const [doctorsHasMore, setDoctorsHasMore] = useState(false);
   const [error, setError] = useState("");
 
   const [isLoggedIn, setIsLoggedIn] = useState(false);
   const [dashboardPath, setDashboardPath] = useState("/dashboard");
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const [isSosModalOpen, setIsSosModalOpen] = useState(false);
+  const latestDoctorsReqRef = useRef(0);
+  const doctorsAbortRef = useRef<AbortController | null>(null);
+  const loadingMoreDoctorsRef = useRef(false);
 
   // ==========================================
   // Fetch Doctors with Filters
@@ -214,10 +229,30 @@ export default function HomePage() {
   const fetchDoctors = async (
     areaFilter = "",
     specFilter = "",
-    nameFilter = ""
+    nameFilter = "",
+    offset = 0,
+    append = false
   ) => {
-    setLoading(true);
-    setError("");
+    if (append && loadingMoreDoctorsRef.current) {
+      return;
+    }
+
+    const requestId = ++latestDoctorsReqRef.current;
+
+    if (append) {
+      loadingMoreDoctorsRef.current = true;
+      setLoadingMoreDoctors(true);
+      setError("");
+    } else {
+      doctorsAbortRef.current?.abort();
+      loadingMoreDoctorsRef.current = false;
+      setLoadingMoreDoctors(false);
+      setLoading(true);
+      setError("");
+    }
+
+    const controller = new AbortController();
+    doctorsAbortRef.current = controller;
 
     try {
       const params = new URLSearchParams();
@@ -225,25 +260,47 @@ export default function HomePage() {
       if (areaFilter) params.append("area", areaFilter);
       if (specFilter) params.append("specialization", specFilter);
       if (nameFilter) params.append("name", nameFilter);
+      if (offset > 0) params.append("offset", String(offset));
 
       const url = params.toString()
         ? `${API_URL}/api/doctors/search?${params.toString()}`
         : `${API_URL}/api/doctors/search`;
 
-      const response = await fetch(url);
+      const response = await fetch(url, { signal: controller.signal });
       const data = await response.json();
+
+      if (controller.signal.aborted || requestId !== latestDoctorsReqRef.current) {
+        return;
+      }
 
       if (!response.ok) {
         setError(data.message || "Failed to load doctors");
         return;
       }
 
-      setDoctors(data.doctors || []);
+      const incoming: Doctor[] = data.doctors || [];
+      setDoctors((prev) => (append ? mergePaginatedById(prev, incoming) : incoming));
+      const estimatedLoaded = (append ? offset : 0) + incoming.length;
+      setDoctorsTotal(typeof data.total === "number" ? data.total : estimatedLoaded);
+      setDoctorsHasMore(resolveHasMore(data, estimatedLoaded));
     } catch (err) {
+      if ((err as { name?: string })?.name === "AbortError") {
+        return;
+      }
+      if (requestId !== latestDoctorsReqRef.current) {
+        return;
+      }
       console.error("Doctor fetch error:", err);
       setError("Unable to connect to Doctor Markaz server.");
     } finally {
-      setLoading(false);
+      if (requestId === latestDoctorsReqRef.current) {
+        if (append) {
+          loadingMoreDoctorsRef.current = false;
+          setLoadingMoreDoctors(false);
+        } else {
+          setLoading(false);
+        }
+      }
     }
   };
 
@@ -366,7 +423,7 @@ export default function HomePage() {
     setIsLoggedIn(false);
     setDashboardPath("/dashboard");
 
-    window.location.href = "/";
+    router.refresh();
   };
 
   // Calculate doctor initials for fallback avatar
@@ -407,7 +464,7 @@ export default function HomePage() {
             </Link>
 
             {/* Center Navigation Links (Desktop) */}
-            <nav className="hidden md:flex items-center gap-6 lg:gap-8">
+            <nav className="hidden lg:flex items-center gap-6 lg:gap-8">
               <Link
                 href="#specializations-section"
                 className="text-sm font-semibold text-slate-600 hover:text-[#0F766E] transition-colors"
@@ -457,7 +514,7 @@ export default function HomePage() {
                 <>
                   <Link
                     href="/login"
-                    className="hidden md:inline-flex text-sm font-semibold text-slate-700 hover:text-[#0F766E] px-3 py-2 transition"
+                    className="hidden lg:inline-flex text-sm font-semibold text-slate-700 hover:text-[#0F766E] px-3 py-2 transition"
                   >
                     Doctor Login
                   </Link>
@@ -474,7 +531,7 @@ export default function HomePage() {
               <button
                 type="button"
                 onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-                className="md:hidden inline-flex items-center justify-center p-2 rounded-xl text-slate-700 hover:text-[#0F766E] hover:bg-slate-100 transition focus:outline-none focus:ring-2 focus:ring-teal-500/20 cursor-pointer"
+                className="lg:hidden inline-flex items-center justify-center p-2 rounded-xl text-slate-700 hover:text-[#0F766E] hover:bg-slate-100 transition focus:outline-none focus:ring-2 focus:ring-teal-500/20 cursor-pointer"
                 aria-label={mobileMenuOpen ? "Close navigation menu" : "Open navigation menu"}
                 aria-expanded={mobileMenuOpen}
               >
@@ -491,7 +548,7 @@ export default function HomePage() {
 
         {/* Mobile Navigation Drawer */}
         {mobileMenuOpen && (
-          <div className="md:hidden border-b border-slate-200 bg-white/98 backdrop-blur-lg px-4 pt-3 pb-6 shadow-xl">
+          <div className="lg:hidden border-b border-slate-200 bg-white/98 backdrop-blur-lg px-4 pt-3 pb-6 shadow-xl">
             <nav className="flex flex-col space-y-2 pt-1">
               <Link
                 href="#specializations-section"
@@ -1076,6 +1133,22 @@ export default function HomePage() {
             </div>
           )}
 
+          {!loading && doctorsHasMore && (
+            <div className="mt-8 flex flex-col items-center gap-2">
+              <p className="text-xs font-medium text-slate-500">
+                Showing {doctors.length} of {doctorsTotal} verified doctors
+              </p>
+              <button
+                type="button"
+                onClick={() => void fetchDoctors(area, specialization, doctorName, doctors.length, true)}
+                disabled={loadingMoreDoctors}
+                className="inline-flex items-center justify-center rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-6 py-2.5 text-sm font-bold text-[#0F766E] shadow-2xs transition disabled:opacity-60 cursor-pointer"
+              >
+                {loadingMoreDoctors ? "Loading more doctors..." : "Load More Doctors"}
+              </button>
+            </div>
+          )}
+
         </div>
       </section>
 
@@ -1222,7 +1295,7 @@ export default function HomePage() {
                   Doctor Portal Login
                 </Link>
                 <Link
-                  href="/register"
+                  href="/doctor/register"
                   className="rounded-xl border border-slate-700 hover:border-slate-500 bg-slate-800/60 px-6 py-3.5 text-sm font-bold text-white transition text-center justify-center w-full sm:w-auto"
                 >
                   Join as Medical Specialist
@@ -1350,7 +1423,7 @@ export default function HomePage() {
                   </Link>
                 </li>
                 <li>
-                  <Link href="/register" className="hover:text-white transition">
+                  <Link href="/doctor/register" className="hover:text-white transition">
                     Register Medical Practice
                   </Link>
                 </li>

@@ -338,3 +338,109 @@ export function getPaymentStatusBadge(status: string | null | undefined): {
   }
 }
 
+const SAFE_REDIRECT_SENTINEL = "https://doctor-markaz.invalid";
+
+/**
+ * Validate post-login redirect targets so only safe, internal relative application
+ * paths are permitted. Blocks external URLs, protocol-relative URLs (`//...`),
+ * dangerous schemes, backslashes, control characters, malformed percent-encoding,
+ * and login-loop destinations without double-decoding.
+ */
+export function sanitizeInternalRedirect(
+  rawRedirect: string | null | undefined,
+  fallback = "/dashboard"
+): string {
+  if (typeof rawRedirect !== "string") {
+    return fallback;
+  }
+
+  const trimmed = rawRedirect.trim();
+  if (!trimmed) {
+    return fallback;
+  }
+
+  // Reject ASCII control characters (CR, LF, tabs, NUL, etc.) and backslashes
+  if (/[\x00-\x1f\x7f\\]/.test(trimmed)) {
+    return fallback;
+  }
+
+  // Must start with a single forward slash (reject `//`, `http://`, `javascript:`, `data:`, etc.)
+  if (!trimmed.startsWith("/") || trimmed.startsWith("//")) {
+    return fallback;
+  }
+
+  // Guard against malformed percent-encoding (without overwriting `trimmed` / double-decoding)
+  try {
+    decodeURIComponent(trimmed);
+  } catch {
+    return fallback;
+  }
+
+  try {
+    const parsed = new URL(trimmed, SAFE_REDIRECT_SENTINEL);
+    if (parsed.origin !== SAFE_REDIRECT_SENTINEL) {
+      return fallback;
+    }
+    if (!parsed.pathname.startsWith("/") || parsed.pathname.startsWith("//")) {
+      return fallback;
+    }
+    if (parsed.pathname === "/login" || parsed.pathname.startsWith("/login/")) {
+      return fallback;
+    }
+    return `${parsed.pathname}${parsed.search}${parsed.hash}`;
+  } catch {
+    return fallback;
+  }
+}
+
+export function mergePaginatedById<T extends Record<string, unknown>>(
+  existing: T[],
+  incoming: T[],
+  idKey: keyof T = "id"
+): T[] {
+  const seen = new Set<unknown>();
+  const merged: T[] = [];
+  for (const item of existing) {
+    const key = item?.[idKey];
+    if (key !== undefined && key !== null) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+    }
+    merged.push(item);
+  }
+  for (const item of incoming) {
+    const key = item?.[idKey];
+    if (key !== undefined && key !== null) {
+      if (seen.has(key)) continue;
+      seen.add(key);
+    }
+    merged.push(item);
+  }
+  return merged;
+}
+
+export function resolveHasMore(
+  payload: { has_more?: unknown; total?: unknown } | null | undefined,
+  loadedCount: number
+): boolean {
+  if (typeof payload?.has_more === "boolean") {
+    return payload.has_more;
+  }
+  const total = Number(payload?.total);
+  return Number.isFinite(total) && total > loadedCount;
+}
+
+/**
+ * Format a doctor's display name with a single normalized "Dr. " prefix
+ * without mutating the stored name value.
+ */
+export function formatDoctorDisplayName(
+  name: string | null | undefined,
+  fallback = "Doctor"
+): string {
+  const trimmed = String(name || "").trim();
+  if (!trimmed) return fallback;
+  const stripped = trimmed.replace(/^(?:dr(?:\.\s*|\s+|$))+/i, "").trim();
+  if (!stripped) return fallback;
+  return `Dr. ${stripped}`;
+}

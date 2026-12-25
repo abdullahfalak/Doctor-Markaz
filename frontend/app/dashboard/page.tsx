@@ -12,15 +12,24 @@ import {
   getPaymentStatusBadge,
   getStatusClass,
   getStatusMessage,
-  renderStars,
   getQueueStatusBadge,
   getTodayString,
+  mergePaginatedById,
+  resolveHasMore,
 } from "@/lib/api";
 import { EmergencySosModal, IconSiren } from "@/components/EmergencySosModal";
+import { AccessibleNotificationRegion } from "@/components/AccessibleNotification";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { NotificationBell, type NotificationItem } from "@/components/NotificationBell";
 import { RescheduleModal } from "@/components/RescheduleModal";
 import { PatientProfileSection, PatientProfileUser } from "@/components/PatientProfileSection";
 import PatientPaymentsSection from "@/components/PatientPaymentsSection";
+import { PatientMedicalRecordsSection } from "@/components/PatientMedicalRecordsSection";
+import { PatientFamilyMembersSection } from "@/components/PatientFamilyMembersSection";
+import { PatientPrescriptionsSection } from "@/components/PatientPrescriptionsSection";
+import { listPatientFamilyMembers, type FamilyMember } from "@/lib/clinicalApi";
+import { useAccessibleNotifications } from "@/lib/notifications";
+import { createAdaptivePoller, type PollTickOutcome } from "@/lib/polling";
 import { useNotifications } from "@/lib/useNotifications";
 
 type User = {
@@ -54,6 +63,7 @@ type Appointment = {
   reason: string | null;
   created_at: string;
   doctor_id: number;
+  family_member_id?: number | null;
   doctor_name: string;
   specialization: string;
   area: string;
@@ -259,14 +269,6 @@ function IconXCircle({ className = "w-5 h-5" }: { className?: string }) {
   );
 }
 
-function IconAlertTriangle({ className = "w-5 h-5" }: { className?: string }) {
-  return (
-    <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-      <path strokeLinecap="round" strokeLinejoin="round" d="M12 9v3.75m-9.303 3.376c-.866 1.5.217 3.374 1.948 3.374h14.71c1.73 0 2.813-1.874 1.948-3.374L13.949 3.378c-.866-1.5-3.032-1.5-3.898 0L2.697 16.126zM12 15.75h.007v.008H12v-.008z" />
-    </svg>
-  );
-}
-
 function IconSearch({ className = "w-5 h-5" }: { className?: string }) {
   return (
     <svg className={className} fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
@@ -304,13 +306,34 @@ export default function DashboardPage() {
   const [queueRefreshError, setQueueRefreshError] = useState("");
   const latestAppointmentsReqRef = useRef(0);
   const [cancellingId, setCancellingId] = useState<number | null>(null);
+  const [confirmCancelId, setConfirmCancelId] = useState<number | null>(null);
+  const [confirmCancelError, setConfirmCancelError] = useState("");
   const [checkingInId, setCheckingInId] = useState<number | null>(null);
+  const { notices, notifySuccess, notifyError, dismissNotice } = useAccessibleNotifications();
   const [reviews, setReviews] = useState<Record<number, Review | null>>({});
   const [videoFeatureEnabled, setVideoFeatureEnabled] = useState(false);
+  const [appointmentsTotal, setAppointmentsTotal] = useState(0);
+  const [appointmentsHasMore, setAppointmentsHasMore] = useState(false);
+  const [loadingMoreAppointments, setLoadingMoreAppointments] = useState(false);
 
-  // Tab filter: "upcoming" | "pending" | "completed" | "cancelled" | "all" | "payments" | "profile"
-  const [activeTab, setActiveTab] = useState<"upcoming" | "pending" | "completed" | "cancelled" | "all" | "payments" | "profile">("upcoming");
+  // Tab filter
+  const [activeTab, setActiveTab] = useState<
+    | "upcoming"
+    | "pending"
+    | "completed"
+    | "cancelled"
+    | "all"
+    | "medical-records"
+    | "family"
+    | "prescriptions"
+    | "payments"
+    | "profile"
+  >("upcoming");
   const [paymentsRefreshKey, setPaymentsRefreshKey] = useState(0);
+  const [familyMembers, setFamilyMembers] = useState<FamilyMember[]>([]);
+  const [familyLoading, setFamilyLoading] = useState(false);
+  const [familyError, setFamilyError] = useState("");
+  const [includeInactiveFamily, setIncludeInactiveFamily] = useState(false);
 
   const handleProfileUpdated = useCallback((updatedUser: PatientProfileUser, newToken?: string) => {
     setUser(updatedUser);
@@ -324,9 +347,30 @@ export default function DashboardPage() {
     (reason?: string) => {
       localStorage.removeItem("doctorMarkazToken");
       localStorage.removeItem("doctorMarkazUser");
+      setFamilyMembers([]);
+      setAppointments([]);
       router.push(reason ? `/login?reason=${encodeURIComponent(reason)}` : "/login");
     },
     [router]
+  );
+
+  const loadFamilyMembers = useCallback(
+    async (withInactive = includeInactiveFamily) => {
+      setFamilyLoading(true);
+      setFamilyError("");
+      const res = await listPatientFamilyMembers({ includeInactive: withInactive });
+      setFamilyLoading(false);
+      if (!res.ok) {
+        if (res.unauthorized) {
+          handleProfileUnauthorized(res.message);
+          return;
+        }
+        setFamilyError(res.message);
+        return;
+      }
+      setFamilyMembers(res.data.members || []);
+    },
+    [includeInactiveFamily, handleProfileUnauthorized]
   );
 
   // Shared Emergency SOS confirmation modal state
@@ -348,22 +392,31 @@ export default function DashboardPage() {
     loadMoreNotifications,
     markAsRead,
     markAllAsRead,
-  } = useNotifications(Boolean(user));
+  } = useNotifications(Boolean(user), { onUnauthorized: handleProfileUnauthorized });
 
-  const handleNotificationClick = useCallback((item: NotificationItem) => {
-    if (!item.appointment_id) return;
-    const targetId = item.appointment_id;
-    setActiveTab("all");
-    setHighlightedAppointmentId(targetId);
-    setTimeout(() => {
-      document
-        .getElementById(`appointment-${targetId}`)
-        ?.scrollIntoView({ behavior: "smooth", block: "center" });
-    }, 120);
-    setTimeout(() => {
-      setHighlightedAppointmentId((prev) => (prev === targetId ? null : prev));
-    }, 3200);
-  }, []);
+  const focusAppointmentById = useCallback(
+    (targetId: number, targetTab: "upcoming" | "all" = "all") => {
+      setActiveTab(targetTab);
+      setHighlightedAppointmentId(targetId);
+      setTimeout(() => {
+        document
+          .getElementById(`appointment-${targetId}`)
+          ?.scrollIntoView({ behavior: "smooth", block: "center" });
+      }, 120);
+      setTimeout(() => {
+        setHighlightedAppointmentId((prev) => (prev === targetId ? null : prev));
+      }, 3200);
+    },
+    []
+  );
+
+  const handleNotificationClick = useCallback(
+    (item: NotificationItem) => {
+      if (!item.appointment_id) return;
+      focusAppointmentById(item.appointment_id, "all");
+    },
+    [focusAppointmentById]
+  );
 
   const fetchReviewsForCompleted = useCallback(
     async (token: string, appts: Appointment[], signal?: AbortSignal) => {
@@ -405,51 +458,102 @@ export default function DashboardPage() {
   );
 
   const fetchAppointments = useCallback(
-    async (token: string, options: { silent?: boolean; signal?: AbortSignal } = {}) => {
+    async (
+      token: string,
+      options: { silent?: boolean; signal?: AbortSignal; offset?: number; append?: boolean } = {}
+    ): Promise<PollTickOutcome> => {
       const requestId = ++latestAppointmentsReqRef.current;
+      const offset = Math.max(0, options.offset ?? 0);
+      const append = Boolean(options.append);
+      if (append) {
+        setLoadingMoreAppointments(true);
+      }
       try {
-        const response = await fetch(`${API_URL}/api/appointments/my`, {
+        const query = offset > 0 ? `?offset=${offset}` : "";
+        const response = await fetch(`${API_URL}/api/appointments/my${query}`, {
           headers: { Authorization: `Bearer ${token}` },
           signal: options.signal,
         });
 
         if (response.status === 401) {
-          localStorage.removeItem("doctorMarkazToken");
-          localStorage.removeItem("doctorMarkazUser");
-          router.push("/login");
-          return;
+          handleProfileUnauthorized("Your session has expired. Please log in again.");
+          return { status: "stop" };
         }
 
-        const data = await response.json();
-        if (options.signal?.aborted || requestId !== latestAppointmentsReqRef.current) {
-          return;
+        if (response.status === 429) {
+          setQueueRefreshError("Live queue updates paused briefly due to high request volume.");
+          return {
+            status: "rate_limited",
+            retryAfterHeader: response.headers.get("Retry-After"),
+          };
+        }
+
+        const data = await response.json().catch(() => ({}));
+        if (options.signal?.aborted || (!append && requestId !== latestAppointmentsReqRef.current)) {
+          return { status: "ok" };
+        }
+
+        if (response.status === 403) {
+          setQueueRefreshError(data.message || "Unable to access appointment updates.");
+          return { status: "stop" };
         }
 
         if (response.ok && data.success) {
-          const appts = data.appointments || [];
-          setAppointments(appts);
+          const appts: Appointment[] = data.appointments || [];
+          let nextLoadedCount = appts.length;
+          setAppointments((prev) => {
+            const next = append
+              ? mergePaginatedById(prev, appts)
+              : options.silent && prev.length > appts.length
+              ? mergePaginatedById(appts, prev)
+              : appts;
+            nextLoadedCount = next.length;
+            return next;
+          });
+          setAppointmentsTotal(
+            typeof data.total === "number" ? data.total : nextLoadedCount
+          );
+          if (append) {
+            setAppointmentsHasMore(resolveHasMore(data, offset + appts.length));
+          } else if (!options.silent || typeof data.total !== "number") {
+            setAppointmentsHasMore(resolveHasMore(data, appts.length));
+          } else {
+            setAppointmentsHasMore(data.total > nextLoadedCount);
+          }
           setVideoFeatureEnabled(Boolean(data.video_feature_enabled));
           setQueueRefreshError("");
           if (!options.silent) {
             void fetchReviewsForCompleted(token, appts, options.signal);
           }
+          return { status: "ok" };
         } else {
           setQueueRefreshError(data.message || "Unable to refresh appointment status.");
+          return { status: "error", retryable: response.status >= 500 };
         }
       } catch (err) {
-        if ((err as { name?: string })?.name === "AbortError") return;
+        if ((err as { name?: string })?.name === "AbortError") return { status: "ok" };
         console.error("Failed to load appointments:", err);
         if (requestId === latestAppointmentsReqRef.current) {
           setQueueRefreshError("Unable to refresh live queue updates right now.");
         }
+        return { status: "error", retryable: true };
       } finally {
-        if (!options.silent && !options.signal?.aborted) {
+        if (append) {
+          setLoadingMoreAppointments(false);
+        } else if (!options.silent && !options.signal?.aborted) {
           setLoading(false);
         }
       }
     },
-    [fetchReviewsForCompleted, router]
+    [fetchReviewsForCompleted, handleProfileUnauthorized]
   );
+
+  const handleLoadMoreAppointments = useCallback(() => {
+    const token =
+      typeof window !== "undefined" ? localStorage.getItem("doctorMarkazToken") : null;
+    if (!token || loadingMoreAppointments || !appointmentsHasMore) return;
+    void fetchAppointments(token, { offset: appointments.length, append: true });
+  }, [appointments.length, appointmentsHasMore, fetchAppointments, loadingMoreAppointments]);
 
   useEffect(() => {
     const storedUser = localStorage.getItem("doctorMarkazUser");
@@ -475,10 +579,14 @@ export default function DashboardPage() {
         return;
       }
 
-      void Promise.resolve().then(() => {
+      void Promise.resolve().then(async () => {
         if (cancelled) return;
         setUser(parsedUser);
         void fetchAppointments(token);
+        const famRes = await listPatientFamilyMembers({ includeInactive: false });
+        if (!cancelled && famRes.ok) {
+          setFamilyMembers(famRes.data.members || []);
+        }
       });
     } catch (err) {
       console.error(err);
@@ -505,43 +613,43 @@ export default function DashboardPage() {
       });
       const data = await res.json();
       if (!res.ok) {
-        alert(data.message || "Failed to check in.");
+        notifyError(data.message || "Failed to check in.");
         return;
       }
+      notifySuccess("Checked into the live clinic queue.");
       await fetchAppointments(token);
     } catch (err) {
       console.error("Check in error:", err);
-      alert("Unable to connect to server.");
+      notifyError("Unable to connect to server.");
     } finally {
       setCheckingInId(null);
     }
   };
 
-  // Smart polling for live queue updates every 12s when tab is active
+  // Smart polling for live queue updates every 12s with 429/401/403 backoff and cleanup
   useEffect(() => {
     if (!user) return;
     const token = localStorage.getItem("doctorMarkazToken");
     if (!token) return;
 
-    const controller = new AbortController();
-
-    const interval = setInterval(() => {
-      if (document.visibilityState === "visible") {
-        void fetchAppointments(token, { silent: true, signal: controller.signal });
-      }
-    }, 12000);
+    const poller = createAdaptivePoller({
+      intervalMs: 12000,
+      baseBackoffMs: 12000,
+      runImmediately: false,
+      onPoll: (signal) => fetchAppointments(token, { silent: true, signal }),
+    });
+    poller.start();
 
     const handleVisibility = () => {
       if (document.visibilityState === "visible") {
-        void fetchAppointments(token, { silent: true, signal: controller.signal });
+        poller.triggerNow();
       }
     };
     document.addEventListener("visibilitychange", handleVisibility);
 
     return () => {
-      controller.abort();
-      clearInterval(interval);
       document.removeEventListener("visibilitychange", handleVisibility);
+      poller.stop();
     };
   }, [user, fetchAppointments]);
 
@@ -601,16 +709,24 @@ export default function DashboardPage() {
     }
   };
 
-  const handleCancel = async (appointmentId: number) => {
-    if (!confirm("Are you sure you want to cancel this appointment?")) return;
+  const handleCancel = (appointmentId: number) => {
+    setConfirmCancelError("");
+    setConfirmCancelId(appointmentId);
+  };
+
+  const executeCancelAppointment = async () => {
+    if (!confirmCancelId) return;
+    const appointmentId = confirmCancelId;
 
     const token = localStorage.getItem("doctorMarkazToken");
     if (!token) {
+      setConfirmCancelId(null);
       router.push("/login");
       return;
     }
 
     setCancellingId(appointmentId);
+    setConfirmCancelError("");
 
     try {
       const response = await fetch(
@@ -622,6 +738,7 @@ export default function DashboardPage() {
       );
 
       if (response.status === 401) {
+        setConfirmCancelId(null);
         localStorage.removeItem("doctorMarkazToken");
         localStorage.removeItem("doctorMarkazUser");
         router.push("/login");
@@ -631,14 +748,20 @@ export default function DashboardPage() {
       const data = await response.json();
 
       if (!response.ok) {
-        alert(data.message || "Could not cancel appointment.");
+        const errMsg = data.message || "Could not cancel appointment.";
+        setConfirmCancelError(errMsg);
+        notifyError(errMsg);
         return;
       }
 
+      setConfirmCancelId(null);
+      notifySuccess("Appointment cancelled.");
       await fetchAppointments(token);
     } catch (error) {
       console.error("Cancel error:", error);
-      alert("Unable to connect to server.");
+      const errMsg = "Unable to connect to server.";
+      setConfirmCancelError(errMsg);
+      notifyError(errMsg);
     } finally {
       setCancellingId(null);
     }
@@ -647,16 +770,14 @@ export default function DashboardPage() {
   const handleLogout = () => {
     localStorage.removeItem("doctorMarkazToken");
     localStorage.removeItem("doctorMarkazUser");
+    setFamilyMembers([]);
+    setAppointments([]);
+    setUser(null);
     router.push("/login");
   };
 
   // Safe date helper (Asia/Karachi alignment)
   const todayDateStr = getTodayString();
-  const isDateFutureOrToday = (dateStr: string) => {
-    if (!dateStr) return false;
-    const clean = dateStr.split("T")[0];
-    return clean >= todayDateStr;
-  };
 
   // ==========================================
   // Categorized Appointments
@@ -666,7 +787,8 @@ export default function DashboardPage() {
     () =>
       appointments.filter(
         (a) =>
-          isDateFutureOrToday(a.appointment_date) &&
+          Boolean(a.appointment_date) &&
+          a.appointment_date.split("T")[0] >= todayDateStr &&
           a.status !== "cancelled" &&
           a.status !== "completed"
       ),
@@ -703,6 +825,21 @@ export default function DashboardPage() {
     });
     return sorted[0];
   }, [upcomingAppointments]);
+
+  const isAppointmentTab =
+    activeTab === "upcoming" ||
+    activeTab === "pending" ||
+    activeTab === "completed" ||
+    activeTab === "cancelled" ||
+    activeTab === "all";
+
+  const familyMemberById = useMemo(() => {
+    const map = new Map<number, FamilyMember>();
+    for (const member of familyMembers) {
+      map.set(Number(member.id), member);
+    }
+    return map;
+  }, [familyMembers]);
 
   // Tab-filtered appointments list
   const displayAppointments = useMemo(() => {
@@ -997,13 +1134,14 @@ export default function DashboardPage() {
                   Doctor Profile
                 </Link>
 
-                <Link
-                  href={`/doctor/${nextUpcomingAppointment.doctor_id}/book`}
-                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] px-5 py-2.5 sm:py-3 text-xs sm:text-sm font-bold text-white shadow-sm transition active:scale-95 min-h-[44px]"
+                <button
+                  type="button"
+                  onClick={() => focusAppointmentById(nextUpcomingAppointment.id, "upcoming")}
+                  className="inline-flex items-center justify-center gap-1.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] px-5 py-2.5 sm:py-3 text-xs sm:text-sm font-bold text-white shadow-sm transition active:scale-95 min-h-[44px] cursor-pointer"
                 >
                   <IconCalendar className="w-4 h-4" />
                   <span>View Details</span>
-                </Link>
+                </button>
               </div>
 
             </div>
@@ -1096,6 +1234,45 @@ export default function DashboardPage() {
 
             <button
               type="button"
+              onClick={() => setActiveTab("medical-records")}
+              className={`pb-3.5 px-3 sm:px-4 text-xs sm:text-sm font-bold border-b-2 whitespace-nowrap transition flex items-center gap-2 cursor-pointer ${
+                activeTab === "medical-records"
+                  ? "border-[#0F766E] text-[#0F766E]"
+                  : "border-transparent text-slate-500 hover:text-slate-800"
+              }`}
+            >
+              <span>Medical Records</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => {
+                setActiveTab("family");
+                void loadFamilyMembers(includeInactiveFamily);
+              }}
+              className={`pb-3.5 px-3 sm:px-4 text-xs sm:text-sm font-bold border-b-2 whitespace-nowrap transition flex items-center gap-2 cursor-pointer ${
+                activeTab === "family"
+                  ? "border-[#0F766E] text-[#0F766E]"
+                  : "border-transparent text-slate-500 hover:text-slate-800"
+              }`}
+            >
+              <span>Family Members</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab("prescriptions")}
+              className={`pb-3.5 px-3 sm:px-4 text-xs sm:text-sm font-bold border-b-2 whitespace-nowrap transition flex items-center gap-2 cursor-pointer ${
+                activeTab === "prescriptions"
+                  ? "border-[#0F766E] text-[#0F766E]"
+                  : "border-transparent text-slate-500 hover:text-slate-800"
+              }`}
+            >
+              <span>Prescriptions</span>
+            </button>
+
+            <button
+              type="button"
               onClick={() => {
                 setActiveTab("payments");
                 setPaymentsRefreshKey((k) => k + 1);
@@ -1124,6 +1301,38 @@ export default function DashboardPage() {
           </nav>
         </div>
 
+        {/* Medical Records Section */}
+        {activeTab === "medical-records" && (
+          <PatientMedicalRecordsSection
+            familyMembers={familyMembers}
+            onUnauthorized={handleProfileUnauthorized}
+          />
+        )}
+
+        {/* Family Members Section */}
+        {activeTab === "family" && (
+          <PatientFamilyMembersSection
+            members={familyMembers}
+            loading={familyLoading}
+            error={familyError}
+            includeInactive={includeInactiveFamily}
+            onToggleIncludeInactive={(nextVal) => {
+              setIncludeInactiveFamily(nextVal);
+              void loadFamilyMembers(nextVal);
+            }}
+            onReload={() => loadFamilyMembers(includeInactiveFamily)}
+            onUnauthorized={handleProfileUnauthorized}
+          />
+        )}
+
+        {/* Prescriptions Section */}
+        {activeTab === "prescriptions" && (
+          <PatientPrescriptionsSection
+            familyMembers={familyMembers}
+            onUnauthorized={handleProfileUnauthorized}
+          />
+        )}
+
         {/* Payments & Receipts Section */}
         {activeTab === "payments" && (
           <PatientPaymentsSection
@@ -1142,7 +1351,7 @@ export default function DashboardPage() {
         )}
 
         {/* Loading State */}
-        {activeTab !== "profile" && activeTab !== "payments" && loading && (
+        {isAppointmentTab && loading && (
           <div className="rounded-3xl border border-slate-200/80 bg-white p-12 text-center shadow-sm">
             <div className="mx-auto mb-4 h-10 w-10 animate-spin rounded-full border-4 border-teal-100 border-t-[#0F766E]" />
             <p className="text-sm font-semibold text-slate-600">Retrieving your appointment records...</p>
@@ -1150,7 +1359,7 @@ export default function DashboardPage() {
         )}
 
         {/* Empty States */}
-        {activeTab !== "profile" && activeTab !== "payments" && !loading && displayAppointments.length === 0 && (
+        {isAppointmentTab && !loading && displayAppointments.length === 0 && (
           <div className="rounded-3xl border border-slate-200/80 bg-white p-12 text-center shadow-sm max-w-xl mx-auto">
             <div className="h-16 w-16 mx-auto rounded-2xl bg-teal-50 text-[#0F766E] flex items-center justify-center mb-4">
               <IconCalendar className="w-8 h-8" />
@@ -1185,12 +1394,17 @@ export default function DashboardPage() {
         )}
 
         {/* Appointments List */}
-        {activeTab !== "profile" && !loading && displayAppointments.length > 0 && (
+        {isAppointmentTab && !loading && displayAppointments.length > 0 && (
           <div className="space-y-5">
             {displayAppointments.map((appointment) => (
               <AppointmentCard
                 key={appointment.id}
                 appointment={appointment}
+                familyMember={
+                  appointment.family_member_id
+                    ? familyMemberById.get(Number(appointment.family_member_id)) || null
+                    : null
+                }
                 cancellingId={cancellingId}
                 onCancel={handleCancel}
                 review={reviews[appointment.id]}
@@ -1202,6 +1416,22 @@ export default function DashboardPage() {
                 highlighted={highlightedAppointmentId === appointment.id}
               />
             ))}
+          </div>
+        )}
+
+        {isAppointmentTab && !loading && appointmentsHasMore && (
+          <div className="pt-2 flex flex-col items-center gap-2">
+            <p className="text-xs font-medium text-slate-500">
+              Loaded {appointments.length} of {appointmentsTotal} appointments
+            </p>
+            <button
+              type="button"
+              onClick={handleLoadMoreAppointments}
+              disabled={loadingMoreAppointments}
+              className="inline-flex items-center justify-center rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-5 py-2.5 text-xs sm:text-sm font-bold text-[#0F766E] shadow-2xs transition disabled:opacity-60 cursor-pointer"
+            >
+              {loadingMoreAppointments ? "Loading more appointments..." : "Load More Appointments"}
+            </button>
           </div>
         )}
 
@@ -1273,6 +1503,27 @@ export default function DashboardPage() {
         }}
       />
 
+      <ConfirmDialog
+        isOpen={confirmCancelId !== null}
+        title="Cancel Appointment"
+        message="Are you sure you want to cancel this appointment? Your slot will be released for other patients."
+        confirmLabel="Yes, Cancel Appointment"
+        cancelLabel="Keep Appointment"
+        loadingLabel="Cancelling..."
+        variant="destructive"
+        loading={cancellingId !== null}
+        error={confirmCancelError}
+        onConfirm={executeCancelAppointment}
+        onCancel={() => {
+          if (cancellingId === null) {
+            setConfirmCancelError("");
+            setConfirmCancelId(null);
+          }
+        }}
+      />
+
+      <AccessibleNotificationRegion notices={notices} onDismiss={dismissNotice} />
+
     </main>
   );
 }
@@ -1283,6 +1534,7 @@ export default function DashboardPage() {
 
 function AppointmentCard({
   appointment,
+  familyMember,
   cancellingId,
   onCancel,
   review,
@@ -1294,6 +1546,7 @@ function AppointmentCard({
   highlighted = false,
 }: {
   appointment: Appointment;
+  familyMember?: FamilyMember | null;
   cancellingId: number | null;
   onCancel: (id: number) => void;
   review: Review | null | undefined;
@@ -1357,6 +1610,13 @@ function AppointmentCard({
                   🏥 In-Person Visit
                 </span>
               )}
+              <span className="rounded-lg bg-amber-50 border border-amber-200 px-2.5 py-0.5 text-xs font-bold text-amber-800">
+                {appointment.family_member_id
+                  ? familyMember
+                    ? `Patient: ${familyMember.full_name} (${familyMember.relationship})`
+                    : `Family Member #${appointment.family_member_id}`
+                  : "Patient: Myself"}
+              </span>
             </div>
 
             <p className="mt-1 flex items-center gap-1.5 text-xs sm:text-sm text-slate-500">

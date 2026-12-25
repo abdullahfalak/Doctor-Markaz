@@ -8,6 +8,8 @@ import {
   formatPaymentMethodLabel,
   formatTime,
   getPaymentStatusBadge,
+  mergePaginatedById,
+  resolveHasMore,
 } from "@/lib/api";
 
 type PatientPaymentRecord = {
@@ -75,10 +77,13 @@ export default function PatientPaymentsSection({
     total_records: 0,
   });
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
+  const [totalPayments, setTotalPayments] = useState(0);
+  const [hasMorePayments, setHasMorePayments] = useState(false);
   const [error, setError] = useState("");
 
   const fetchPayments = useCallback(
-    async ({ showLoading = false } = {}) => {
+    async ({ showLoading = false, offset = 0, append = false } = {}) => {
       const token =
         typeof window !== "undefined" ? localStorage.getItem("doctorMarkazToken") : null;
       if (!token) {
@@ -86,12 +91,15 @@ export default function PatientPaymentsSection({
         return;
       }
 
-      if (showLoading) {
+      if (append) {
+        setLoadingMore(true);
+      } else if (showLoading) {
         setLoading(true);
       }
 
       try {
-        const res = await fetch(`${API_URL}/api/payments/my`, {
+        const query = offset > 0 ? `?offset=${offset}` : "";
+        const res = await fetch(`${API_URL}/api/payments/my${query}`, {
           headers: { Authorization: `Bearer ${token}` },
         });
 
@@ -107,14 +115,24 @@ export default function PatientPaymentsSection({
         }
 
         setError("");
-        setPayments(data.payments || []);
+        const incoming: PatientPaymentRecord[] = data.payments || [];
+        setPayments((prev) =>
+          append ? mergePaginatedById(prev, incoming, "payment_id") : incoming
+        );
         if (data.summary) {
           setSummary(data.summary);
         }
+        const total = Number(data.total ?? data.summary?.total_records ?? (append ? offset : 0) + incoming.length);
+        setTotalPayments(Number.isFinite(total) ? total : incoming.length);
+        setHasMorePayments(resolveHasMore(data, (append ? offset : 0) + incoming.length));
       } catch {
         setError("Unable to load payment records. Please try again.");
       } finally {
-        setLoading(false);
+        if (append) {
+          setLoadingMore(false);
+        } else {
+          setLoading(false);
+        }
       }
     },
     [onUnauthorized]
@@ -280,6 +298,22 @@ export default function PatientPaymentsSection({
               </div>
             );
           })}
+        </div>
+      )}
+
+      {!loading && hasMorePayments && (
+        <div className="mt-5 flex flex-col items-center gap-2">
+          <p className="text-xs font-medium text-slate-500">
+            Showing {payments.length} of {totalPayments || summary.total_records} payment records
+          </p>
+          <button
+            type="button"
+            onClick={() => void fetchPayments({ offset: payments.length, append: true })}
+            disabled={loadingMore}
+            className="inline-flex items-center justify-center rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-5 py-2 text-xs sm:text-sm font-bold text-[#0F766E] shadow-2xs transition disabled:opacity-60 cursor-pointer"
+          >
+            {loadingMore ? "Loading more payments..." : "Load More Payments"}
+          </button>
         </div>
       )}
     </section>

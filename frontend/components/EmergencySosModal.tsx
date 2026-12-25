@@ -1,6 +1,7 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useRef } from "react";
+import { useModalAccessibility } from "@/lib/useModalAccessibility";
 
 export function IconPhoneCall({ className = "w-5 h-5" }: { className?: string }) {
   return (
@@ -25,36 +26,11 @@ type EmergencySosModalProps = {
 
 export function EmergencySosModal({ isOpen, onClose }: EmergencySosModalProps) {
   const cancelBtnRef = useRef<HTMLButtonElement | null>(null);
-  const previousActiveElementRef = useRef<HTMLElement | null>(null);
-  const onCloseRef = useRef(onClose);
-
-  useEffect(() => {
-    onCloseRef.current = onClose;
-  }, [onClose]);
-
-  useEffect(() => {
-    if (isOpen) {
-      previousActiveElementRef.current =
-        document.activeElement instanceof HTMLElement ? document.activeElement : null;
-
-      const previousOverflow = document.body.style.overflow;
-      document.body.style.overflow = "hidden";
-      cancelBtnRef.current?.focus();
-
-      const handleKeyDown = (event: KeyboardEvent) => {
-        if (event.key === "Escape") {
-          onCloseRef.current();
-        }
-      };
-      document.addEventListener("keydown", handleKeyDown);
-
-      return () => {
-        document.body.style.overflow = previousOverflow;
-        document.removeEventListener("keydown", handleKeyDown);
-        previousActiveElementRef.current?.focus();
-      };
-    }
-  }, [isOpen]);
+  const { dialogRef, titleId, descriptionId } = useModalAccessibility({
+    isOpen,
+    onClose,
+    initialFocusRef: cancelBtnRef,
+  });
 
   if (!isOpen) return null;
 
@@ -65,12 +41,16 @@ export function EmergencySosModal({ isOpen, onClose }: EmergencySosModalProps) {
 
   return (
     <div
+      ref={dialogRef}
+      tabIndex={-1}
       className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/60 backdrop-blur-xs"
-      onClick={onClose}
+      onClick={(e) => {
+        if (e.target === e.currentTarget) onClose();
+      }}
       role="dialog"
       aria-modal="true"
-      aria-labelledby="sos-modal-title"
-      aria-describedby="sos-modal-description"
+      aria-labelledby={titleId}
+      aria-describedby={descriptionId}
     >
       <div
         className="w-full max-w-md rounded-2xl sm:rounded-3xl bg-white p-5 sm:p-6 shadow-2xl border border-red-100"
@@ -86,13 +66,13 @@ export function EmergencySosModal({ isOpen, onClose }: EmergencySosModalProps) {
               Emergency SOS
             </span>
             <h2
-              id="sos-modal-title"
+              id={titleId}
               className="mt-1.5 text-lg sm:text-xl font-extrabold text-[#1E293B] break-words"
             >
               Are you sure you want to call Rescue 1122?
             </h2>
             <p
-              id="sos-modal-description"
+              id={descriptionId}
               className="mt-1.5 text-xs sm:text-sm text-slate-600 leading-relaxed"
             >
               Confirming will open your device phone dialer to call emergency rescue services (1122).

@@ -1,8 +1,10 @@
 "use client";
 
 import Image from "next/image";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { API_URL, formatDate } from "@/lib/api";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { useModalAccessibility } from "@/lib/useModalAccessibility";
 
 type QueueDoctor = {
   id: number;
@@ -103,6 +105,105 @@ const STATUS_STYLE: Record<string, string> = {
   suspended: "bg-rose-100 text-rose-900 border-rose-300",
 };
 
+export type VerificationDecisionStatus =
+  | "under_review"
+  | "approved"
+  | "rejected"
+  | "resubmission_required"
+  | "suspended";
+
+export type PendingVerificationDecisionConfirm = {
+  targetStatus: VerificationDecisionStatus;
+  actionOverride?: string;
+  actionVerb: string;
+  doctorName: string;
+  currentStatus: string;
+  title: string;
+  confirmLabel: string;
+  variant: "default" | "destructive" | "warning";
+  detailMessage: string;
+};
+
+const DECISION_CONFIRM_CONFIG: Record<
+  VerificationDecisionStatus,
+  {
+    actionVerb: string;
+    title: string;
+    confirmLabel: string;
+    variant: "default" | "destructive" | "warning";
+    nextStatusLabel: string;
+  }
+> = {
+  approved: {
+    actionVerb: "approve and publicly verify",
+    title: "Approve Doctor Verification",
+    confirmLabel: "Approve & Verify",
+    variant: "default",
+    nextStatusLabel: "Approved",
+  },
+  under_review: {
+    actionVerb: "mark verification under review for",
+    title: "Mark Under Review",
+    confirmLabel: "Confirm Under Review",
+    variant: "warning",
+    nextStatusLabel: "Under Review",
+  },
+  resubmission_required: {
+    actionVerb: "request additional verification documents from",
+    title: "Request Additional Documents",
+    confirmLabel: "Confirm Document Request",
+    variant: "warning",
+    nextStatusLabel: "Resubmission Required",
+  },
+  rejected: {
+    actionVerb: "reject",
+    title: "Reject Doctor Verification",
+    confirmLabel: "Reject Application",
+    variant: "destructive",
+    nextStatusLabel: "Rejected",
+  },
+  suspended: {
+    actionVerb: "suspend",
+    title: "Suspend Doctor Account",
+    confirmLabel: "Suspend Doctor",
+    variant: "destructive",
+    nextStatusLabel: "Suspended",
+  },
+};
+
+export function buildVerificationDecisionConfirm({
+  targetStatus,
+  actionOverride,
+  doctorName,
+  currentStatus,
+}: {
+  targetStatus: VerificationDecisionStatus;
+  actionOverride?: string;
+  doctorName: string;
+  currentStatus?: string | null;
+}): PendingVerificationDecisionConfirm {
+  const cfg = DECISION_CONFIRM_CONFIG[targetStatus];
+  const normalizedCurrent = String(currentStatus || "pending");
+  const currentLabel = normalizedCurrent.replace(/_/g, " ");
+  const removesVerification =
+    normalizedCurrent === "approved" && targetStatus !== "approved";
+  const detailMessage = removesVerification
+    ? `Status will change from ${currentLabel} to ${cfg.nextStatusLabel}. This pauses the doctor's public verification badge and online video availability until re-approved.`
+    : `Status will change from ${currentLabel} to ${cfg.nextStatusLabel}.`;
+
+  return {
+    targetStatus,
+    actionOverride,
+    actionVerb: cfg.actionVerb,
+    doctorName,
+    currentStatus: normalizedCurrent,
+    title: cfg.title,
+    confirmLabel: cfg.confirmLabel,
+    variant: cfg.variant,
+    detailMessage,
+  };
+}
+
 type AdminVerificationSectionProps = {
   onVerificationChanged: () => void | Promise<void>;
 };
@@ -135,12 +236,56 @@ export function AdminVerificationSection({ onVerificationChanged }: AdminVerific
   const [correctionNotes, setCorrectionNotes] = useState("");
   const [requestedDocTypes, setRequestedDocTypes] = useState<string[]>([]);
   const [submittingDecision, setSubmittingDecision] = useState(false);
+  const [pendingDecisionConfirm, setPendingDecisionConfirm] =
+    useState<PendingVerificationDecisionConfirm | null>(null);
+  const [decisionConfirmError, setDecisionConfirmError] = useState("");
 
   const [previewDoc, setPreviewDoc] = useState<{
     filename: string;
     mimeType: string;
     objectUrl: string;
   } | null>(null);
+  const previewDocRef = useRef<{
+    filename: string;
+    mimeType: string;
+    objectUrl: string;
+  } | null>(null);
+
+  useEffect(() => {
+    previewDocRef.current = previewDoc;
+  }, [previewDoc]);
+
+  const closePreviewDoc = useCallback(() => {
+    if (previewDocRef.current?.objectUrl) {
+      URL.revokeObjectURL(previewDocRef.current.objectUrl);
+    }
+    setPreviewDoc(null);
+  }, []);
+
+  const closeDossier = useCallback(() => {
+    if (submittingDecision || pendingDecisionConfirm) return;
+    closePreviewDoc();
+    setDecisionConfirmError("");
+    setDossier(null);
+  }, [submittingDecision, pendingDecisionConfirm, closePreviewDoc]);
+
+  const handleDossierRequestClose = useCallback(() => {
+    if (previewDocRef.current) {
+      closePreviewDoc();
+      return;
+    }
+    closeDossier();
+  }, [closePreviewDoc, closeDossier]);
+
+  const {
+    dialogRef: dossierDialogRef,
+    titleId: dossierTitleId,
+    descriptionId: dossierDescriptionId,
+  } = useModalAccessibility({
+    isOpen: Boolean(dossier),
+    onClose: handleDossierRequestClose,
+    disabled: submittingDecision || Boolean(pendingDecisionConfirm),
+  });
 
   const requestQueueData = useCallback(async () => {
     const token = localStorage.getItem("doctorMarkazToken");
@@ -283,7 +428,7 @@ export function AdminVerificationSection({ onVerificationChanged }: AdminVerific
     }
   };
 
-  const submitDecision = async (
+  const executeDecision = async (
     targetStatus:
       | "under_review"
       | "approved"
@@ -291,42 +436,10 @@ export function AdminVerificationSection({ onVerificationChanged }: AdminVerific
       | "resubmission_required"
       | "suspended",
     actionOverride?: string
-  ) => {
-    if (!dossier) return;
+  ): Promise<{ ok: boolean; error?: string }> => {
+    if (!dossier) return { ok: false, error: "Verification dossier not loaded." };
     const token = localStorage.getItem("doctorMarkazToken");
-    if (!token) return;
-
-    setActionError("");
-    setActionMessage("");
-
-    const explanation = decisionReason.trim() || correctionNotes.trim();
-    if (
-      (targetStatus === "rejected" ||
-        targetStatus === "resubmission_required" ||
-        targetStatus === "suspended") &&
-      explanation.length < 5
-    ) {
-      setActionError(
-        "Please enter a clear reason or instructions (at least 5 characters) before rejecting, requesting documents, or suspending."
-      );
-      return;
-    }
-
-    if (
-      targetStatus === "approved" ||
-      targetStatus === "rejected" ||
-      targetStatus === "suspended"
-    ) {
-      const actionVerb =
-        targetStatus === "approved"
-          ? "approve and publicly verify"
-          : targetStatus === "rejected"
-          ? "reject"
-          : "suspend";
-      if (!confirm(`Confirm you want to ${actionVerb} ${dossier.doctor.name}?`)) {
-        return;
-      }
-    }
+    if (!token) return { ok: false, error: "Authentication session expired." };
 
     try {
       setSubmittingDecision(true);
@@ -348,18 +461,72 @@ export function AdminVerificationSection({ onVerificationChanged }: AdminVerific
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
-        setActionError(data.message || "Could not update verification status.");
-        return;
+        const msg = data.message || "Could not update verification status.";
+        setActionError(msg);
+        return { ok: false, error: msg };
       }
 
       setActionMessage(data.message || "Verification status updated.");
       await openDossier(dossier.doctor.id, true);
       await loadQueue();
       await onVerificationChanged();
+      return { ok: true };
     } catch {
-      setActionError("Server error submitting verification decision.");
+      const msg = "Server error submitting verification decision.";
+      setActionError(msg);
+      return { ok: false, error: msg };
     } finally {
       setSubmittingDecision(false);
+    }
+  };
+
+  const submitDecision = (
+    targetStatus: VerificationDecisionStatus,
+    actionOverride?: string
+  ) => {
+    if (!dossier || submittingDecision) return;
+    const token = localStorage.getItem("doctorMarkazToken");
+    if (!token) return;
+
+    setActionError("");
+    setActionMessage("");
+    setDecisionConfirmError("");
+
+    const explanation = decisionReason.trim() || correctionNotes.trim();
+    if (
+      (targetStatus === "rejected" ||
+        targetStatus === "resubmission_required" ||
+        targetStatus === "suspended") &&
+      explanation.length < 5
+    ) {
+      setActionError(
+        "Please enter a clear reason or instructions (at least 5 characters) before rejecting, requesting documents, or suspending."
+      );
+      return;
+    }
+
+    setPendingDecisionConfirm(
+      buildVerificationDecisionConfirm({
+        targetStatus,
+        actionOverride,
+        doctorName: dossier.doctor.name,
+        currentStatus: dossier.doctor.verification_status,
+      })
+    );
+  };
+
+  const handleConfirmDecision = async () => {
+    if (!pendingDecisionConfirm || submittingDecision) return;
+    setDecisionConfirmError("");
+    const result = await executeDecision(
+      pendingDecisionConfirm.targetStatus,
+      pendingDecisionConfirm.actionOverride
+    );
+    if (result.ok) {
+      setPendingDecisionConfirm(null);
+      setDecisionConfirmError("");
+    } else if (result.error) {
+      setDecisionConfirmError(result.error);
     }
   };
 
@@ -554,10 +721,16 @@ export function AdminVerificationSection({ onVerificationChanged }: AdminVerific
       {/* Detailed Verification Dossier Modal */}
       {dossier && (
         <div
+          ref={dossierDialogRef}
+          tabIndex={-1}
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/65"
           role="dialog"
           aria-modal="true"
-          onClick={() => setDossier(null)}
+          aria-labelledby={dossierTitleId}
+          aria-describedby={dossierDescriptionId}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) closeDossier();
+          }}
         >
           <div
             className="w-full max-w-4xl max-h-[90vh] overflow-y-auto rounded-2xl sm:rounded-3xl bg-white p-5 sm:p-7 shadow-2xl space-y-5"
@@ -565,10 +738,13 @@ export function AdminVerificationSection({ onVerificationChanged }: AdminVerific
           >
             <div className="flex flex-wrap items-start justify-between gap-3 border-b border-slate-100 pb-4">
               <div>
-                <h3 className="text-lg font-extrabold text-[#1E293B]">
+                <h3
+                  id={dossierTitleId}
+                  className="text-lg font-extrabold text-[#1E293B]"
+                >
                   Review: {dossier.doctor.name}
                 </h3>
-                <p className="text-xs text-slate-500">
+                <p id={dossierDescriptionId} className="text-xs text-slate-500">
                   PMDC: <strong className="font-mono text-slate-800">{dossier.doctor.pmdc_number || "Not set"}</strong>
                   {dossier.doctor.pmdc_expiry_date ? ` • Expiry: ${dossier.doctor.pmdc_expiry_date}` : ""}
                   {` • ${dossier.doctor.qualification || "N/A"}`}
@@ -585,8 +761,10 @@ export function AdminVerificationSection({ onVerificationChanged }: AdminVerific
                 </a>
                 <button
                   type="button"
-                  onClick={() => setDossier(null)}
-                  className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-bold text-slate-600 cursor-pointer"
+                  disabled={submittingDecision}
+                  onClick={() => closeDossier()}
+                  aria-label="Close verification dossier"
+                  className="rounded-xl border border-slate-200 px-3 py-1.5 text-xs font-bold text-slate-600 cursor-pointer disabled:opacity-50"
                 >
                   Close
                 </button>
@@ -658,15 +836,19 @@ export function AdminVerificationSection({ onVerificationChanged }: AdminVerific
             </div>
 
             {previewDoc && (
-              <div className="rounded-2xl border border-slate-200 bg-slate-50 p-3 space-y-2">
+              <div
+                role="region"
+                aria-labelledby="admin-verification-preview-title"
+                className="rounded-2xl border border-slate-200 bg-slate-50 p-3 space-y-2"
+              >
                 <div className="flex items-center justify-between text-xs">
-                  <strong className="truncate">{previewDoc.filename}</strong>
+                  <strong id="admin-verification-preview-title" className="truncate">
+                    {previewDoc.filename}
+                  </strong>
                   <button
                     type="button"
-                    onClick={() => {
-                      URL.revokeObjectURL(previewDoc.objectUrl);
-                      setPreviewDoc(null);
-                    }}
+                    onClick={closePreviewDoc}
+                    aria-label="Close document preview"
                     className="text-rose-600 font-bold cursor-pointer"
                   >
                     Close Preview
@@ -693,20 +875,32 @@ export function AdminVerificationSection({ onVerificationChanged }: AdminVerific
                 Verification Decision
               </p>
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <input
-                  type="text"
-                  value={decisionReason}
-                  onChange={(e) => setDecisionReason(e.target.value)}
-                  placeholder="Decision reason (required for Reject / Request Docs / Suspend)"
-                  className="min-h-[42px] rounded-xl border border-slate-200 px-3 py-2 text-base sm:text-sm"
-                />
-                <input
-                  type="text"
-                  value={correctionNotes}
-                  onChange={(e) => setCorrectionNotes(e.target.value)}
-                  placeholder="Additional instructions for doctor (optional)"
-                  className="min-h-[42px] rounded-xl border border-slate-200 px-3 py-2 text-base sm:text-sm"
-                />
+                <div>
+                  <label htmlFor="admin-verification-decision-reason" className="sr-only">
+                    Decision reason
+                  </label>
+                  <input
+                    id="admin-verification-decision-reason"
+                    type="text"
+                    value={decisionReason}
+                    onChange={(e) => setDecisionReason(e.target.value)}
+                    placeholder="Decision reason (required for Reject / Request Docs / Suspend)"
+                    className="w-full min-h-[42px] rounded-xl border border-slate-200 px-3 py-2 text-base sm:text-sm"
+                  />
+                </div>
+                <div>
+                  <label htmlFor="admin-verification-correction-notes" className="sr-only">
+                    Additional instructions for doctor
+                  </label>
+                  <input
+                    id="admin-verification-correction-notes"
+                    type="text"
+                    value={correctionNotes}
+                    onChange={(e) => setCorrectionNotes(e.target.value)}
+                    placeholder="Additional instructions for doctor (optional)"
+                    className="w-full min-h-[42px] rounded-xl border border-slate-200 px-3 py-2 text-base sm:text-sm"
+                  />
+                </div>
               </div>
 
               {/* Optional Document Request Checklist */}
@@ -815,6 +1009,26 @@ export function AdminVerificationSection({ onVerificationChanged }: AdminVerific
           </div>
         </div>
       )}
+      <ConfirmDialog
+        isOpen={Boolean(pendingDecisionConfirm)}
+        title={pendingDecisionConfirm?.title || "Confirm Action"}
+        message={
+          pendingDecisionConfirm
+            ? `Confirm you want to ${pendingDecisionConfirm.actionVerb} ${pendingDecisionConfirm.doctorName}? ${pendingDecisionConfirm.detailMessage}`
+            : ""
+        }
+        confirmLabel={pendingDecisionConfirm?.confirmLabel || "Confirm"}
+        loadingLabel="Submitting..."
+        variant={pendingDecisionConfirm?.variant || "default"}
+        loading={submittingDecision}
+        error={decisionConfirmError}
+        onCancel={() => {
+          if (submittingDecision) return;
+          setPendingDecisionConfirm(null);
+          setDecisionConfirmError("");
+        }}
+        onConfirm={handleConfirmDecision}
+      />
     </section>
   );
 }

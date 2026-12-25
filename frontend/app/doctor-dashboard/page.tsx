@@ -6,17 +6,28 @@ import Link from "next/link";
 import {
   API_URL,
   formatDate,
+  formatDoctorDisplayName,
   formatPktTimestampTime,
   formatTime,
   getQueueStatusBadge,
   getStatusClass,
   getTodayString,
+  mergePaginatedById,
+  resolveHasMore,
 } from "@/lib/api";
 import { NotificationBell, type NotificationItem } from "@/components/NotificationBell";
+import { AccessibleNotificationRegion } from "@/components/AccessibleNotification";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { RescheduleModal } from "@/components/RescheduleModal";
 import { DoctorProfileSection } from "@/components/DoctorProfileSection";
 import { DoctorVerificationSection, type VerificationStatusSummary } from "@/components/DoctorVerificationSection";
 import DoctorPaymentsSection from "@/components/DoctorPaymentsSection";
+import {
+  DoctorClinicalDrawer,
+  type ClinicalDrawerTarget,
+} from "@/components/DoctorClinicalDrawer";
+import { useAccessibleNotifications } from "@/lib/notifications";
+import { createAdaptivePoller, type PollTickOutcome } from "@/lib/polling";
 import { useNotifications } from "@/lib/useNotifications";
 
 type VideoJoinEligibility = {
@@ -33,6 +44,9 @@ type VideoJoinEligibility = {
 type Appointment = {
   id: number;
   doctor_id?: number;
+  family_member_id?: number | null;
+  family_member_name?: string | null;
+  family_member_relationship?: string | null;
   appointment_date: string;
   appointment_time: string;
   status: string;
@@ -266,7 +280,7 @@ function IconFastForward({ className = "w-5 h-5" }: { className?: string }) {
 export default function DoctorDashboard() {
   const router = useRouter();
 
-  const [doctorName, setDoctorName] = useState("Doctor");
+  const [doctorName, setDoctorName] = useState("");
   const [appointments, setAppointments] = useState<Appointment[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
@@ -306,6 +320,30 @@ export default function DoctorDashboard() {
   const [rescheduleTarget, setRescheduleTarget] = useState<Appointment | null>(null);
   const [videoFeatureEnabled, setVideoFeatureEnabled] = useState(false);
   const [completingVideoId, setCompletingVideoId] = useState<number | null>(null);
+  const [confirmEndClinicOpen, setConfirmEndClinicOpen] = useState(false);
+  const [confirmEndClinicError, setConfirmEndClinicError] = useState("");
+  const { notices, notifySuccess, notifyError, dismissNotice } = useAccessibleNotifications();
+  const [appointmentsTotal, setAppointmentsTotal] = useState(0);
+  const [appointmentsHasMore, setAppointmentsHasMore] = useState(false);
+  const [loadingMoreAppointments, setLoadingMoreAppointments] = useState(false);
+  const [clinicalDrawerTarget, setClinicalDrawerTarget] =
+    useState<ClinicalDrawerTarget | null>(null);
+
+  // ==========================================
+  // Authentication & Initial Data Loaders
+  // ==========================================
+
+  const handleUnauthorized = useCallback(
+    (reason?: string) => {
+      localStorage.removeItem("doctorMarkazToken");
+      localStorage.removeItem("doctorMarkazUser");
+      setIsDoctorAuthed(false);
+      setClinicalDrawerTarget(null);
+      setAppointments([]);
+      router.push(reason ? `/login?reason=${encodeURIComponent(reason)}` : "/login");
+    },
+    [router]
+  );
 
   // Role-scoped Doctor Notifications
   const [highlightedAppointmentId, setHighlightedAppointmentId] = useState<number | null>(null);
@@ -320,7 +358,7 @@ export default function DoctorDashboard() {
     loadMoreNotifications,
     markAsRead,
     markAllAsRead,
-  } = useNotifications(isDoctorAuthed);
+  } = useNotifications(isDoctorAuthed, { onUnauthorized: handleUnauthorized });
 
   const handleNotificationClick = useCallback((item: NotificationItem) => {
     if (
@@ -350,19 +388,6 @@ export default function DoctorDashboard() {
     }
   }, []);
 
-  // ==========================================
-  // Authentication & Initial Data Loaders
-  // ==========================================
-
-  const handleUnauthorized = useCallback(
-    (reason?: string) => {
-      localStorage.removeItem("doctorMarkazToken");
-      localStorage.removeItem("doctorMarkazUser");
-      router.push(reason ? `/login?reason=${encodeURIComponent(reason)}` : "/login");
-    },
-    [router]
-  );
-
   const fetchVerificationSummary = useCallback(
     async (token: string) => {
       try {
@@ -385,46 +410,78 @@ export default function DoctorDashboard() {
   );
 
   const fetchTodayQueue = useCallback(
-    async (token: string) => {
+    async (
+      token: string,
+      options: { signal?: AbortSignal } = {}
+    ): Promise<PollTickOutcome> => {
       try {
         setLoadingQueue(true);
         const res = await fetch(`${API_URL}/api/doctor/queue/today`, {
           headers: { Authorization: `Bearer ${token}` },
+          signal: options.signal,
         });
+        if (options.signal?.aborted) {
+          return { status: "ok" };
+        }
         if (res.status === 401) {
-          handleUnauthorized();
-          return;
+          handleUnauthorized("Your session has expired. Please log in again.");
+          return { status: "stop" };
+        }
+        if (res.status === 429) {
+          setQueueError("Live queue refresh paused briefly due to high request volume.");
+          return {
+            status: "rate_limited",
+            retryAfterHeader: res.headers.get("Retry-After"),
+          };
         }
         if (res.ok) {
           const data = await res.json();
           setQueueSession(data.queue_session || null);
           setCurrentServing(data.current_serving || null);
           setTodayAppts(data.appointments || []);
+          setQueueError("");
           if (typeof data.video_feature_enabled === "boolean") {
             setVideoFeatureEnabled(data.video_feature_enabled);
           }
-        } else if (res.status === 403) {
+          return { status: "ok" };
+        }
+        if (res.status === 403) {
           const data = await res.json().catch(() => null);
           if (data?.message) {
             setQueueError(data.message);
           }
+          return { status: "stop" };
         }
+        return { status: "error", retryable: res.status >= 500 };
       } catch (err) {
+        if ((err as { name?: string })?.name === "AbortError") {
+          return { status: "ok" };
+        }
         console.error("Queue fetch error:", err);
+        return { status: "error", retryable: true };
       } finally {
-        setLoadingQueue(false);
+        if (!options.signal?.aborted) {
+          setLoadingQueue(false);
+        }
       }
     },
     [handleUnauthorized]
   );
 
   const fetchAppointments = useCallback(
-    async (token: string) => {
+    async (token: string, options: { offset?: number; append?: boolean } = {}) => {
+      const offset = Math.max(0, options.offset ?? 0);
+      const append = Boolean(options.append);
       try {
-        setLoading(true);
+        if (append) {
+          setLoadingMoreAppointments(true);
+        } else {
+          setLoading(true);
+        }
         setError("");
 
-        const response = await fetch(`${API_URL}/api/doctor/appointments`, {
+        const query = offset > 0 ? `?offset=${offset}` : "";
+        const response = await fetch(`${API_URL}/api/doctor/appointments${query}`, {
           headers: {
             Authorization: `Bearer ${token}`,
           },
@@ -442,17 +499,32 @@ export default function DoctorDashboard() {
           return;
         }
 
-        setAppointments(data.appointments || []);
+        const incoming: Appointment[] = data.appointments || [];
+        setAppointments((prev) => (append ? mergePaginatedById(prev, incoming) : incoming));
+        const loadedEstimate = (append ? offset : 0) + incoming.length;
+        setAppointmentsTotal(typeof data.total === "number" ? data.total : loadedEstimate);
+        setAppointmentsHasMore(resolveHasMore(data, loadedEstimate));
         setVideoFeatureEnabled(Boolean(data.video_feature_enabled));
       } catch (err) {
         console.error("Fetch appointments error:", err);
         setError("Unable to connect to server.");
       } finally {
-        setLoading(false);
+        if (append) {
+          setLoadingMoreAppointments(false);
+        } else {
+          setLoading(false);
+        }
       }
     },
     [handleUnauthorized]
   );
+
+  const handleLoadMoreAppointments = useCallback(() => {
+    const token =
+      typeof window !== "undefined" ? localStorage.getItem("doctorMarkazToken") : null;
+    if (!token || loadingMoreAppointments || !appointmentsHasMore) return;
+    void fetchAppointments(token, { offset: appointments.length, append: true });
+  }, [appointments.length, appointmentsHasMore, fetchAppointments, loadingMoreAppointments]);
 
   const fetchAvailability = useCallback(
     async (token: string) => {
@@ -576,22 +648,24 @@ export default function DoctorDashboard() {
     const token = localStorage.getItem("doctorMarkazToken");
     if (!token) return;
 
-    const interval = setInterval(() => {
-      if (document.visibilityState === "visible") {
-        fetchTodayQueue(token);
-      }
-    }, 12000);
+    const poller = createAdaptivePoller({
+      intervalMs: 12000,
+      baseBackoffMs: 12000,
+      runImmediately: false,
+      onPoll: (signal) => fetchTodayQueue(token, { signal }),
+    });
+    poller.start();
 
     const handleVisibility = () => {
       if (document.visibilityState === "visible") {
-        fetchTodayQueue(token);
+        poller.triggerNow();
       }
     };
     document.addEventListener("visibilitychange", handleVisibility);
 
     return () => {
-      clearInterval(interval);
       document.removeEventListener("visibilitychange", handleVisibility);
+      poller.stop();
     };
   }, [fetchTodayQueue]);
 
@@ -624,27 +698,43 @@ export default function DoctorDashboard() {
     }
   };
 
-  const handleEndClinic = async () => {
+  const handleEndClinic = () => {
+    setConfirmEndClinicError("");
+    setConfirmEndClinicOpen(true);
+  };
+
+  const executeEndClinic = async () => {
     const token = localStorage.getItem("doctorMarkazToken");
-    if (!token) return router.push("/login");
-    if (!confirm("Are you sure you want to end today's clinic session?")) return;
+    if (!token) {
+      setConfirmEndClinicOpen(false);
+      return router.push("/login");
+    }
     try {
       setQueueActionLoading(true);
       setQueueError("");
       setQueueMessage("");
+      setConfirmEndClinicError("");
       const res = await fetch(`${API_URL}/api/doctor/queue/end`, {
         method: "POST",
         headers: { Authorization: `Bearer ${token}` },
       });
       const data = await res.json();
       if (!res.ok) {
-        setQueueError(data.message || "Failed to end clinic session.");
+        const errMsg = data.message || "Failed to end clinic session.";
+        setQueueError(errMsg);
+        setConfirmEndClinicError(errMsg);
+        notifyError(errMsg);
         return;
       }
+      setConfirmEndClinicOpen(false);
       setQueueMessage("Clinic session ended.");
+      notifySuccess("Today's clinic session has ended.");
       await fetchTodayQueue(token);
     } catch {
-      setQueueError("Unable to connect to server.");
+      const errMsg = "Unable to connect to server.";
+      setQueueError(errMsg);
+      setConfirmEndClinicError(errMsg);
+      notifyError(errMsg);
     } finally {
       setQueueActionLoading(false);
     }
@@ -760,6 +850,8 @@ export default function DoctorDashboard() {
   const logout = () => {
     localStorage.removeItem("doctorMarkazToken");
     localStorage.removeItem("doctorMarkazUser");
+    setClinicalDrawerTarget(null);
+    setAppointments([]);
     router.push("/login");
   };
 
@@ -838,15 +930,16 @@ export default function DoctorDashboard() {
       }
 
       if (!response.ok) {
-        alert(data.message || "Failed to update appointment.");
+        notifyError(data.message || "Failed to update appointment.");
         return;
       }
 
+      notifySuccess("Appointment status updated.");
       await fetchAppointments(token);
       await fetchTodayQueue(token);
     } catch (err) {
       console.error("Update appointment error:", err);
-      alert("Unable to connect to server.");
+      notifyError("Unable to connect to server.");
     }
   };
 
@@ -878,15 +971,16 @@ export default function DoctorDashboard() {
 
       const data = await response.json();
       if (!response.ok || !data.success) {
-        alert(data.message || "Failed to complete video consultation.");
+        notifyError(data.message || "Failed to complete video consultation.");
         return;
       }
 
+      notifySuccess("Video consultation marked completed.");
       await fetchAppointments(token);
       await fetchTodayQueue(token);
     } catch (err) {
       console.error("Complete video consultation error:", err);
-      alert("Unable to connect to server.");
+      notifyError("Unable to connect to server.");
     } finally {
       setCompletingVideoId(null);
     }
@@ -1169,7 +1263,7 @@ export default function DoctorDashboard() {
 
             <div className="hidden sm:flex items-center gap-2 px-3 py-1.5 rounded-full bg-teal-50 border border-teal-200/60 text-xs font-semibold text-[#0F766E]">
               <span className="h-2 w-2 rounded-full bg-emerald-500 animate-pulse" />
-              <span>Dr. {doctorName}</span>
+              <span>{formatDoctorDisplayName(doctorName)}</span>
             </div>
 
             <button
@@ -1211,7 +1305,7 @@ export default function DoctorDashboard() {
                 </span>
               </div>
               <h1 className="text-xl sm:text-3xl font-extrabold tracking-tight break-words">
-                Welcome, Dr. {doctorName}
+                Welcome, {formatDoctorDisplayName(doctorName)}
               </h1>
               <p className="mt-1 text-xs sm:text-sm text-teal-100/90 max-w-2xl leading-relaxed">
                 Manage your real-time outpatient queue, review patient consultation requests, and calibrate your weekly clinic hours.
@@ -1642,6 +1736,36 @@ export default function DoctorDashboard() {
 
                       {/* Consultation Actions */}
                       <div className="flex flex-wrap items-center gap-2.5 self-start lg:self-auto">
+                        {verificationSummary?.verification_status === "approved" && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setClinicalDrawerTarget({
+                                  appointmentId: currentServing.id,
+                                  initialTab: "history",
+                                  patientName: currentServing.patient_name,
+                                })
+                              }
+                              className="inline-flex items-center gap-1.5 rounded-xl border border-teal-300 bg-white hover:bg-teal-50 text-[#0F766E] px-3.5 py-2.5 text-xs font-bold shadow-xs transition cursor-pointer"
+                            >
+                              <span>View Medical History</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                setClinicalDrawerTarget({
+                                  appointmentId: currentServing.id,
+                                  initialTab: "prescription",
+                                  patientName: currentServing.patient_name,
+                                })
+                              }
+                              className="inline-flex items-center gap-1.5 rounded-xl bg-[#0F766E] hover:bg-[#115E59] text-white px-3.5 py-2.5 text-xs font-bold shadow-xs transition cursor-pointer"
+                            >
+                              <span>Prescription</span>
+                            </button>
+                          </>
+                        )}
                         <button
                           type="button"
                           onClick={handleCompleteConsultation}
@@ -1769,10 +1893,21 @@ export default function DoctorDashboard() {
                             #{appt.token_number || "—"}
                           </span>
                           <div>
-                            <div className="flex items-center gap-2">
+                            <div className="flex flex-wrap items-center gap-2">
                               <span className="font-bold text-slate-900 text-sm">
-                                {appt.patient_name}
+                                {appt.family_member_id && appt.family_member_name
+                                  ? appt.family_member_name
+                                  : appt.patient_name}
                               </span>
+                              {appt.family_member_id ? (
+                                <span className="rounded-md border border-teal-200 bg-teal-50 px-2 py-0.5 text-[11px] font-bold text-[#0F766E] capitalize">
+                                  Family{appt.family_member_relationship ? ` (${appt.family_member_relationship})` : " Dependent"}
+                                </span>
+                              ) : (
+                                <span className="rounded-md border border-slate-200 bg-slate-50 px-2 py-0.5 text-[11px] font-semibold text-slate-600">
+                                  Self
+                                </span>
+                              )}
                               <span className={`rounded-md border px-2 py-0.5 text-xs font-bold ${badge.badgeClass}`}>
                                 {badge.label}
                               </span>
@@ -1786,7 +1921,15 @@ export default function DoctorDashboard() {
                                 </span>
                               )}
                             </div>
-                            <div className="flex items-center gap-2 text-xs text-slate-500 mt-0.5">
+                            <div className="flex flex-wrap items-center gap-2 text-xs text-slate-500 mt-0.5">
+                              {appt.family_member_id && (
+                                <>
+                                  <span className="text-slate-600 font-medium">
+                                    Account Holder: {appt.patient_name}
+                                  </span>
+                                  <span>•</span>
+                                </>
+                              )}
                               <span>🕒 {formatTime(appt.appointment_time)}</span>
                               <span>•</span>
                               <span>📞 {appt.patient_phone}</span>
@@ -1802,8 +1945,39 @@ export default function DoctorDashboard() {
                           </div>
                         </div>
 
-                        {/* Row Action: Video Call / Manual Check-In */}
+                        {/* Row Action: Clinical / Video Call / Manual Check-In */}
                         <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto">
+                          {verificationSummary?.verification_status === "approved" &&
+                            (appt.status === "confirmed" || appt.status === "completed") && (
+                              <>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setClinicalDrawerTarget({
+                                      appointmentId: appt.id,
+                                      initialTab: "history",
+                                      patientName: appt.patient_name,
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-lg border border-teal-300 bg-white hover:bg-teal-50 text-[#0F766E] px-2.5 py-1.5 text-xs font-bold shadow-2xs transition cursor-pointer"
+                                >
+                                  View Medical History
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setClinicalDrawerTarget({
+                                      appointmentId: appt.id,
+                                      initialTab: "prescription",
+                                      patientName: appt.patient_name,
+                                    })
+                                  }
+                                  className="inline-flex items-center gap-1 rounded-lg bg-[#0F766E] hover:bg-[#115E59] text-white px-2.5 py-1.5 text-xs font-bold shadow-2xs transition cursor-pointer"
+                                >
+                                  Prescription
+                                </button>
+                              </>
+                            )}
                           {queueVideo.isOnlineVideo &&
                             (queueVideo.canJoin ? (
                               <Link
@@ -1949,19 +2123,30 @@ export default function DoctorDashboard() {
                         : "border-slate-200/80"
                     }`}
                   >
-                    <div className="flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+                    <div className="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-4">
                       
                       {/* Patient & Booking Details */}
-                      <div className="flex items-start gap-4">
+                      <div className="flex items-start gap-4 min-w-0">
                         <div className="h-12 w-12 rounded-2xl bg-teal-50 border border-teal-200/70 text-[#0F766E] flex items-center justify-center font-bold text-base shrink-0">
                           {appointment.patient_name?.charAt(0)?.toUpperCase() || "P"}
                         </div>
 
                         <div>
                           <div className="flex flex-wrap items-center gap-2">
-                            <h4 className="text-base font-bold text-[#1E293B]">
-                              {appointment.patient_name}
+                            <h4 className="text-base font-bold text-[#1E293B] break-words">
+                              {appointment.family_member_id && appointment.family_member_name
+                                ? appointment.family_member_name
+                                : appointment.patient_name}
                             </h4>
+                            {appointment.family_member_id ? (
+                              <span className="rounded-full bg-teal-50 text-[#0F766E] border border-teal-200 px-2.5 py-0.5 text-[11px] font-bold capitalize">
+                                Family{appointment.family_member_relationship ? ` (${appointment.family_member_relationship})` : " Dependent"}
+                              </span>
+                            ) : (
+                              <span className="rounded-full bg-slate-100 text-slate-600 border border-slate-200 px-2.5 py-0.5 text-[11px] font-semibold">
+                                Self Booking
+                              </span>
+                            )}
                             <span
                               className={`rounded-full px-2.5 py-0.5 text-[11px] font-bold capitalize ${getStatusClass(
                                 appointment.status
@@ -1986,6 +2171,11 @@ export default function DoctorDashboard() {
                           </div>
 
                           <div className="flex flex-wrap items-center gap-y-1 gap-x-4 text-xs text-slate-500 mt-1.5">
+                            {appointment.family_member_id && (
+                              <span className="text-slate-600 font-medium">
+                                Account Holder: {appointment.patient_name}
+                              </span>
+                            )}
                             <span className="flex items-center gap-1 font-medium text-slate-700">
                               <IconCalendar className="w-3.5 h-3.5 text-slate-400" />
                               {formatDate(appointment.appointment_date)}
@@ -2010,7 +2200,7 @@ export default function DoctorDashboard() {
                       </div>
 
                       {/* Action Controls */}
-                      <div className="flex flex-wrap items-center gap-2.5 self-start md:self-auto shrink-0 pt-2 md:pt-0">
+                      <div className="flex flex-wrap items-center gap-2.5 self-start lg:self-auto pt-2 lg:pt-0">
                         
                         {/* Pending Actions */}
                         {appointment.status === "pending" && (
@@ -2075,6 +2265,40 @@ export default function DoctorDashboard() {
                             );
                           })()}
 
+                        {/* Clinical Workspace (Confirmed or Completed Appointments for Approved Doctors) */}
+                        {(appointment.status === "confirmed" ||
+                          appointment.status === "completed") &&
+                          verificationSummary?.verification_status === "approved" && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setClinicalDrawerTarget({
+                                    appointmentId: appointment.id,
+                                    initialTab: "history",
+                                    patientName: appointment.patient_name,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1.5 rounded-xl border border-teal-300 bg-teal-50/70 hover:bg-teal-100 text-[#0F766E] px-3.5 py-2 text-xs font-bold shadow-2xs transition cursor-pointer"
+                              >
+                                <span>View Medical History</span>
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  setClinicalDrawerTarget({
+                                    appointmentId: appointment.id,
+                                    initialTab: "prescription",
+                                    patientName: appointment.patient_name,
+                                  })
+                                }
+                                className="inline-flex items-center gap-1.5 rounded-xl bg-slate-800 hover:bg-slate-900 text-white px-3.5 py-2 text-xs font-bold shadow-2xs transition cursor-pointer"
+                              >
+                                <span>Prescription</span>
+                              </button>
+                            </>
+                          )}
+
                         {/* Confirmed Actions */}
                         {appointment.status === "confirmed" && (
                           <>
@@ -2130,6 +2354,22 @@ export default function DoctorDashboard() {
                   </div>
                 );
               })}
+
+              {appointmentsHasMore && (
+                <div className="pt-2 flex flex-col items-center gap-2">
+                  <p className="text-xs font-medium text-slate-500">
+                    Loaded {appointments.length} of {appointmentsTotal} appointments
+                  </p>
+                  <button
+                    type="button"
+                    onClick={handleLoadMoreAppointments}
+                    disabled={loadingMoreAppointments}
+                    className="inline-flex items-center justify-center rounded-xl border border-slate-200 bg-white hover:bg-slate-50 px-5 py-2.5 text-xs sm:text-sm font-bold text-[#0F766E] shadow-2xs transition disabled:opacity-60 cursor-pointer"
+                  >
+                    {loadingMoreAppointments ? "Loading more appointments..." : "Load More Appointments"}
+                  </button>
+                </div>
+              )}
             </div>
 
           </div>
@@ -2492,6 +2732,41 @@ export default function DoctorDashboard() {
           }
         }}
       />
+
+      {/* Clinical Context, Medical History, Prescription Composer & Version History Drawer */}
+      <DoctorClinicalDrawer
+        target={clinicalDrawerTarget}
+        isDoctorApproved={verificationSummary?.verification_status === "approved"}
+        onClose={() => setClinicalDrawerTarget(null)}
+        onUnauthorized={handleUnauthorized}
+        onPrescriptionSaved={() => {
+          const token = localStorage.getItem("doctorMarkazToken");
+          if (token) {
+            void fetchAppointments(token);
+          }
+        }}
+      />
+
+      <ConfirmDialog
+        isOpen={confirmEndClinicOpen}
+        title="End Clinic Session"
+        message="Are you sure you want to end today's clinic session? Waiting queue intake will close for today."
+        confirmLabel="End Clinic Session"
+        cancelLabel="Cancel"
+        loadingLabel="Ending Session..."
+        variant="warning"
+        loading={queueActionLoading}
+        error={confirmEndClinicError}
+        onConfirm={executeEndClinic}
+        onCancel={() => {
+          if (!queueActionLoading) {
+            setConfirmEndClinicError("");
+            setConfirmEndClinicOpen(false);
+          }
+        }}
+      />
+
+      <AccessibleNotificationRegion notices={notices} onDismiss={dismissNotice} />
 
     </main>
   );

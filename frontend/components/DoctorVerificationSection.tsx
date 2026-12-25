@@ -1,8 +1,10 @@
 "use client";
 
 import Image from "next/image";
-import { ChangeEvent, FormEvent, useCallback, useEffect, useState } from "react";
+import { ChangeEvent, FormEvent, useCallback, useEffect, useRef, useState } from "react";
 import { API_URL, formatDate } from "@/lib/api";
+import { ConfirmDialog } from "@/components/ConfirmDialog";
+import { useModalAccessibility } from "@/lib/useModalAccessibility";
 
 export type VerificationStatusSummary = {
   id: number;
@@ -147,6 +149,8 @@ export function DoctorVerificationSection({
   const [uploadError, setUploadError] = useState("");
   const [uploadMessage, setUploadMessage] = useState("");
   const [removingDocId, setRemovingDocId] = useState<number | null>(null);
+  const [pendingRemoveDocId, setPendingRemoveDocId] = useState<number | null>(null);
+  const [removeConfirmError, setRemoveConfirmError] = useState("");
 
   // Authenticated inline document preview state
   const [previewDoc, setPreviewDoc] = useState<{
@@ -155,6 +159,30 @@ export function DoctorVerificationSection({
     objectUrl: string;
   } | null>(null);
   const [previewLoading, setPreviewLoading] = useState(false);
+  const previewDocRef = useRef<{
+    filename: string;
+    mimeType: string;
+    objectUrl: string;
+  } | null>(null);
+
+  useEffect(() => {
+    previewDocRef.current = previewDoc;
+  }, [previewDoc]);
+
+  const closePreviewDoc = useCallback(() => {
+    if (previewDocRef.current?.objectUrl) {
+      URL.revokeObjectURL(previewDocRef.current.objectUrl);
+    }
+    setPreviewDoc(null);
+  }, []);
+
+  const {
+    dialogRef: previewDialogRef,
+    titleId: previewTitleId,
+  } = useModalAccessibility({
+    isOpen: Boolean(previewDoc),
+    onClose: closePreviewDoc,
+  });
 
   const applyVerificationPayload = useCallback(
     (payload: {
@@ -449,10 +477,18 @@ export function DoctorVerificationSection({
     }
   };
 
-  const handleRemoveDoc = async (docId: number) => {
-    if (!confirm("Remove this verification document from your active submission?")) return;
+  const handleRemoveDoc = (docId: number) => {
+    setUploadError("");
+    setRemoveConfirmError("");
+    setPendingRemoveDocId(docId);
+  };
+
+  const executeRemoveDoc = async () => {
+    if (pendingRemoveDocId === null || removingDocId !== null) return;
+    const docId = pendingRemoveDocId;
     const token = localStorage.getItem("doctorMarkazToken");
     if (!token) {
+      setPendingRemoveDocId(null);
       onUnauthorized();
       return;
     }
@@ -460,19 +496,25 @@ export function DoctorVerificationSection({
     try {
       setRemovingDocId(docId);
       setUploadError("");
+      setRemoveConfirmError("");
       const res = await fetch(`${API_URL}/api/doctor/verification/documents/${docId}`, {
         method: "DELETE",
         headers: { Authorization: `Bearer ${token}` },
       });
       const data = await res.json();
       if (!res.ok || !data.success) {
-        setUploadError(data.message || "Could not remove document.");
+        const msg = data.message || "Could not remove document.";
+        setUploadError(msg);
+        setRemoveConfirmError(msg);
         return;
       }
       setUploadMessage("Document removed.");
+      setPendingRemoveDocId(null);
       await loadVerification();
     } catch {
-      setUploadError("Failed to remove document.");
+      const msg = "Failed to remove document.";
+      setUploadError(msg);
+      setRemoveConfirmError(msg);
     } finally {
       setRemovingDocId(null);
     }
@@ -932,7 +974,7 @@ export function DoctorVerificationSection({
                     <button
                       type="button"
                       disabled={removingDocId === doc.id || isUnderReview}
-                      onClick={() => void handleRemoveDoc(doc.id)}
+                      onClick={() => handleRemoveDoc(doc.id)}
                       className="rounded-lg bg-rose-50 hover:bg-rose-100 px-3 py-1.5 text-xs font-bold text-rose-700 cursor-pointer disabled:opacity-50"
                     >
                       {removingDocId === doc.id ? "Removing..." : "Remove"}
@@ -970,12 +1012,14 @@ export function DoctorVerificationSection({
       {/* Private Document Preview Modal */}
       {previewDoc && (
         <div
+          ref={previewDialogRef}
+          tabIndex={-1}
           className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/70"
           role="dialog"
           aria-modal="true"
-          onClick={() => {
-            URL.revokeObjectURL(previewDoc.objectUrl);
-            setPreviewDoc(null);
+          aria-labelledby={previewTitleId}
+          onClick={(e) => {
+            if (e.target === e.currentTarget) closePreviewDoc();
           }}
         >
           <div
@@ -983,13 +1027,16 @@ export function DoctorVerificationSection({
             onClick={(e) => e.stopPropagation()}
           >
             <div className="flex items-center justify-between gap-3 border-b border-slate-100 pb-2">
-              <h4 className="text-sm font-bold text-slate-800 truncate">{previewDoc.filename}</h4>
+              <h4
+                id={previewTitleId}
+                className="text-sm font-bold text-slate-800 truncate"
+              >
+                {previewDoc.filename}
+              </h4>
               <button
                 type="button"
-                onClick={() => {
-                  URL.revokeObjectURL(previewDoc.objectUrl);
-                  setPreviewDoc(null);
-                }}
+                onClick={closePreviewDoc}
+                aria-label="Close document preview"
                 className="rounded-lg bg-slate-100 px-3 py-1 text-xs font-bold text-slate-700 cursor-pointer"
               >
                 Close
@@ -1016,6 +1063,22 @@ export function DoctorVerificationSection({
           </div>
         </div>
       )}
+      <ConfirmDialog
+        isOpen={pendingRemoveDocId !== null}
+        title="Remove Verification Document"
+        message="Remove this verification document from your active submission?"
+        confirmLabel="Remove Document"
+        loadingLabel="Removing..."
+        variant="destructive"
+        loading={removingDocId !== null}
+        error={removeConfirmError}
+        onCancel={() => {
+          if (removingDocId !== null) return;
+          setPendingRemoveDocId(null);
+          setRemoveConfirmError("");
+        }}
+        onConfirm={executeRemoveDoc}
+      />
     </div>
   );
 }

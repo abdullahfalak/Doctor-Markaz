@@ -2,6 +2,7 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { API_URL } from "@/lib/api";
+import { createAdaptivePoller, type AdaptivePoller, type PollTickOutcome } from "@/lib/polling";
 import type { NotificationItem } from "@/components/NotificationBell";
 
 const PAGE_SIZE = 25;
@@ -16,10 +17,15 @@ type NotificationFetchResult =
     }
   | {
       ok: false;
+      status: number;
+      retryAfterHeader: string | null;
       error: string;
     };
 
-export function useNotifications(enabled: boolean) {
+export function useNotifications(
+  enabled: boolean,
+  options?: { onUnauthorized?: (reason?: string) => void }
+) {
   const [notifications, setNotifications] = useState<NotificationItem[]>([]);
   const [unreadCount, setUnreadCount] = useState(0);
   const [totalCount, setTotalCount] = useState(0);
@@ -30,7 +36,25 @@ export function useNotifications(enabled: boolean) {
 
   const hasLoadedRef = useRef(false);
   const notificationsCountRef = useRef(0);
-  const activeControllerRef = useRef<AbortController | null>(null);
+  const pollerRef = useRef<AdaptivePoller | null>(null);
+  const unauthorizedHandledRef = useRef(false);
+  const onUnauthorizedRef = useRef(options?.onUnauthorized);
+
+  useEffect(() => {
+    onUnauthorizedRef.current = options?.onUnauthorized;
+  }, [options?.onUnauthorized]);
+
+  const handleUnauthorizedOnce = useCallback((reason?: string) => {
+    if (unauthorizedHandledRef.current) return;
+    unauthorizedHandledRef.current = true;
+    pollerRef.current?.stop();
+    if (onUnauthorizedRef.current) {
+      onUnauthorizedRef.current(reason);
+    } else if (typeof window !== "undefined") {
+      localStorage.removeItem("doctorMarkazToken");
+      localStorage.removeItem("doctorMarkazUser");
+    }
+  }, []);
 
   const runNotificationRequest = useCallback(
     async ({
@@ -51,16 +75,35 @@ export function useNotifications(enabled: boolean) {
       });
 
       if (!res.ok) {
-        if (res.status !== 401 && res.status !== 403) {
-          const data = await res.json().catch(() => ({}));
-          return { ok: false, error: data.message || "Failed to load notifications." };
+        const retryAfterHeader = res.headers.get("Retry-After");
+        if (res.status === 401 || res.status === 403) {
+          return { ok: false, status: res.status, retryAfterHeader, error: "" };
         }
-        return { ok: false, error: "" };
+        if (res.status === 429) {
+          return {
+            ok: false,
+            status: 429,
+            retryAfterHeader,
+            error: "Notifications refresh paused briefly due to high request rate.",
+          };
+        }
+        const data = await res.json().catch(() => ({}));
+        return {
+          ok: false,
+          status: res.status,
+          retryAfterHeader,
+          error: data.message || "Failed to load notifications.",
+        };
       }
 
       const data = await res.json();
       if (!data.success) {
-        return { ok: false, error: data.message || "Failed to load notifications." };
+        return {
+          ok: false,
+          status: res.status,
+          retryAfterHeader: null,
+          error: data.message || "Failed to load notifications.",
+        };
       }
 
       return {
@@ -74,52 +117,76 @@ export function useNotifications(enabled: boolean) {
     [enabled]
   );
 
+  const pollNotificationsTick = useCallback(
+    async (signal: AbortSignal): Promise<PollTickOutcome> => {
+      const token = typeof window !== "undefined" ? localStorage.getItem("doctorMarkazToken") : null;
+      if (!token || !enabled || unauthorizedHandledRef.current) {
+        return { status: "stop" };
+      }
+
+      const currentLoaded = notificationsCountRef.current;
+      const limit = currentLoaded > PAGE_SIZE ? Math.min(100, currentLoaded) : PAGE_SIZE;
+
+      try {
+        if (!hasLoadedRef.current) {
+          setLoading(true);
+        }
+        setError("");
+        const result = await runNotificationRequest({
+          limit,
+          offset: 0,
+          signal,
+        });
+        if (!result || signal.aborted) {
+          return { status: "stop" };
+        }
+
+        if (!result.ok) {
+          if (result.status === 401) {
+            handleUnauthorizedOnce("Your session has expired. Please log in again.");
+            return { status: "stop" };
+          }
+          // Preserve credentials on resource-level 403 while stopping repetitive polling.
+          if (result.status === 403) {
+            return { status: "stop" };
+          }
+          if (result.status === 429) {
+            if (result.error) setError(result.error);
+            return { status: "rate_limited", retryAfterHeader: result.retryAfterHeader };
+          }
+          if (result.error) setError(result.error);
+          return { status: "error", retryable: result.status >= 500 || result.status === 0 };
+        }
+
+        hasLoadedRef.current = true;
+        notificationsCountRef.current = result.notifications.length;
+        setNotifications(result.notifications);
+        setUnreadCount(result.unreadCount);
+        setTotalCount(result.totalCount);
+        setHasMore(result.hasMore);
+        return { status: "ok" };
+      } catch (err) {
+        if (err instanceof DOMException && err.name === "AbortError") {
+          return { status: "ok" };
+        }
+        setError("Unable to load notifications.");
+        return { status: "error", retryable: true };
+      } finally {
+        if (!signal.aborted) {
+          setLoading(false);
+        }
+      }
+    },
+    [enabled, handleUnauthorizedOnce, runNotificationRequest]
+  );
+
   const fetchNotifications = useCallback(async () => {
-    const token = typeof window !== "undefined" ? localStorage.getItem("doctorMarkazToken") : null;
-    if (!token || !enabled) return;
-
-    activeControllerRef.current?.abort();
-    const controller = new AbortController();
-    activeControllerRef.current = controller;
-
-    const currentLoaded = notificationsCountRef.current;
-    const limit = currentLoaded > PAGE_SIZE ? Math.min(100, currentLoaded) : PAGE_SIZE;
-
-    try {
-      if (!hasLoadedRef.current) {
-        setLoading(true);
-      }
-      setError("");
-      const result = await runNotificationRequest({
-        limit,
-        offset: 0,
-        signal: controller.signal,
-      });
-      if (!result || controller.signal.aborted) return;
-
-      if (!result.ok) {
-        if (result.error) setError(result.error);
-        return;
-      }
-
-      hasLoadedRef.current = true;
-      notificationsCountRef.current = result.notifications.length;
-      setNotifications(result.notifications);
-      setUnreadCount(result.unreadCount);
-      setTotalCount(result.totalCount);
-      setHasMore(result.hasMore);
-    } catch (err) {
-      if (err instanceof DOMException && err.name === "AbortError") return;
-      setError("Unable to load notifications.");
-    } finally {
-      if (!controller.signal.aborted) {
-        setLoading(false);
-      }
-    }
-  }, [enabled, runNotificationRequest]);
+    if (!enabled || unauthorizedHandledRef.current) return;
+    pollerRef.current?.triggerNow();
+  }, [enabled]);
 
   const loadMoreNotifications = useCallback(async () => {
-    if (!enabled || loadingMore || !hasMore) return;
+    if (!enabled || loadingMore || !hasMore || unauthorizedHandledRef.current) return;
     const offset = notificationsCountRef.current;
 
     try {
@@ -130,6 +197,10 @@ export function useNotifications(enabled: boolean) {
       });
       if (!result) return;
       if (!result.ok) {
+        if (result.status === 401) {
+          handleUnauthorizedOnce("Your session has expired. Please log in again.");
+          return;
+        }
         if (result.error) setError(result.error);
         return;
       }
@@ -148,58 +219,41 @@ export function useNotifications(enabled: boolean) {
     } finally {
       setLoadingMore(false);
     }
-  }, [enabled, hasMore, loadingMore, runNotificationRequest]);
+  }, [enabled, handleUnauthorizedOnce, hasMore, loadingMore, runNotificationRequest]);
 
   useEffect(() => {
-    if (!enabled) return;
+    if (!enabled) {
+      pollerRef.current?.stop();
+      pollerRef.current = null;
+      return;
+    }
 
-    let active = true;
-    const controller = new AbortController();
-
-    void runNotificationRequest({
-      limit: PAGE_SIZE,
-      offset: 0,
-      signal: controller.signal,
-    })
-      .then((result) => {
-        if (!active || !result) return;
-        if (!result.ok) {
-          if (result.error) setError(result.error);
-          return;
-        }
-        hasLoadedRef.current = true;
-        notificationsCountRef.current = result.notifications.length;
-        setNotifications(result.notifications);
-        setUnreadCount(result.unreadCount);
-        setTotalCount(result.totalCount);
-        setHasMore(result.hasMore);
-      })
-      .catch((err) => {
-        if (!active || (err instanceof DOMException && err.name === "AbortError")) return;
-        setError("Unable to load notifications.");
-      });
-
-    const interval = setInterval(() => {
-      if (document.visibilityState === "visible") {
-        void fetchNotifications();
-      }
-    }, 15000);
+    unauthorizedHandledRef.current = false;
+    const poller = createAdaptivePoller({
+      intervalMs: 15000,
+      baseBackoffMs: 15000,
+      runImmediately: true,
+      minVisibilityGapMs: 0,
+      onPoll: pollNotificationsTick,
+    });
+    pollerRef.current = poller;
+    poller.start();
 
     const onVisibility = () => {
       if (document.visibilityState === "visible") {
-        void fetchNotifications();
+        poller.triggerNow();
       }
     };
     document.addEventListener("visibilitychange", onVisibility);
 
     return () => {
-      active = false;
-      controller.abort();
-      activeControllerRef.current?.abort();
-      clearInterval(interval);
       document.removeEventListener("visibilitychange", onVisibility);
+      poller.stop();
+      if (pollerRef.current === poller) {
+        pollerRef.current = null;
+      }
     };
-  }, [enabled, fetchNotifications, runNotificationRequest]);
+  }, [enabled, pollNotificationsTick]);
 
   const markAsRead = useCallback(async (notificationId: number): Promise<{ success: boolean; message?: string }> => {
     const token = localStorage.getItem("doctorMarkazToken");
