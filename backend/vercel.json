@@ -1,0 +1,15 @@
+{
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "framework": null,
+  "fluid": true,
+  "rewrites": [
+    {
+      "source": "/",
+      "destination": "/api/index?__vercel_path=/"
+    },
+    {
+      "source": "/:path((?!api/index/?$).*)",
+      "destination": "/api/index?__vercel_path=:path*"
+    }
+  ]
+}
