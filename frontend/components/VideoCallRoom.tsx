@@ -3,6 +3,25 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { io, Socket } from "socket.io-client";
 import { API_URL } from "@/lib/api";
+import {
+  classifySignalingJoinFailure,
+  computeRoomDisplayState,
+  ConnectionPhase,
+  hasLiveMediaTracks,
+  ICE_RESTART_DELAY_MS,
+  isAuthHandshakeErrorMessage,
+  isExplicitPeerLeaveReason,
+  isReusablePeerConnection,
+  isWebRtcMediaConnected,
+  MAX_SIGNALING_RECONNECT_ATTEMPTS,
+  PEER_DEPARTURE_GRACE_MS,
+  PEER_SYNC_OFFER_COOLDOWN_MS,
+  resolveSignalingSocketOptions,
+  SIGNALING_JOIN_ACK_TIMEOUT_MS,
+  SIGNALING_UNAVAILABLE_RETRY_DELAYS_MS,
+  SignalingConnectionStatus,
+  SignalingJoinAck,
+} from "@/lib/videoCallResilience";
 
 export type VideoSessionConfig = {
   provider: string;
@@ -42,15 +61,6 @@ type VideoCallRoomProps = {
   completing?: boolean;
 };
 
-type ConnectionPhase =
-  | "initializing"
-  | "waiting_for_peer"
-  | "connecting"
-  | "connected"
-  | "reconnecting"
-  | "failed"
-  | "ended";
-
 function formatDuration(secondsTotal: number): string {
   const safe = Math.max(0, Math.floor(secondsTotal));
   const mins = Math.floor(safe / 60);
@@ -78,7 +88,19 @@ export function VideoCallRoom({
   const ignoreOfferRef = useRef(false);
   const isSettingRemoteAnswerPendingRef = useRef(false);
   const pendingIceCandidatesRef = useRef<RTCIceCandidateInit[]>([]);
-  const reconnectTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const iceRestartTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const needsIceRestartRef = useRef(false);
+  const peerDepartureGraceTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const joinTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const signalRetryTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const signalUnavailableRetryCountRef = useRef(0);
+  const joinSeqRef = useRef(0);
+  const terminalReasonRef = useRef<null | "ended" | "superseded" | "unauthorized" | "user_left">(
+    null
+  );
+  const lastSyncOfferAtRef = useRef(0);
+  const forceDeviceReacquireRef = useRef(false);
+  const socketIoDetachRef = useRef<(() => void) | null>(null);
   const reportedStateRef = useRef<string>("");
 
   const onLeaveRef = useRef(onLeave);
@@ -99,6 +121,8 @@ export function VideoCallRoom({
   );
 
   const [phase, setPhase] = useState<ConnectionPhase>("initializing");
+  const [signalingStatus, setSignalingStatus] = useState<SignalingConnectionStatus>("connecting");
+  const [reconnectAttempt, setReconnectAttempt] = useState(0);
   const [peerConnected, setPeerConnected] = useState(false);
   const [hasLocalMedia, setHasLocalMedia] = useState(false);
   const [audioMuted, setAudioMuted] = useState(false);
@@ -106,9 +130,20 @@ export function VideoCallRoom({
   const [isFullscreen, setIsFullscreen] = useState(false);
   const [mediaError, setMediaError] = useState("");
   const [connectionWarning, setConnectionWarning] = useState("");
+  const [canRetryConnection, setCanRetryConnection] = useState(true);
   const [retryNonce, setRetryNonce] = useState(0);
   const [durationSeconds, setDurationSeconds] = useState(0);
   const [confirmEndMode, setConfirmEndMode] = useState<null | "leave" | "complete">(null);
+
+  const audioMutedRef = useRef(audioMuted);
+  useEffect(() => {
+    audioMutedRef.current = audioMuted;
+  }, [audioMuted]);
+
+  const videoMutedRef = useRef(videoMuted);
+  useEffect(() => {
+    videoMutedRef.current = videoMuted;
+  }, [videoMuted]);
 
   const reportServerConnectionState = useCallback(
     async (state: "connecting" | "in_consultation" | "connection_failed", reason?: string) => {
@@ -150,10 +185,29 @@ export function VideoCallRoom({
     return () => document.removeEventListener("fullscreenchange", handleFullscreenChange);
   }, []);
 
+  const clearResilienceTimers = useCallback(() => {
+    if (iceRestartTimerRef.current) {
+      clearTimeout(iceRestartTimerRef.current);
+      iceRestartTimerRef.current = null;
+    }
+    if (peerDepartureGraceTimerRef.current) {
+      clearTimeout(peerDepartureGraceTimerRef.current);
+      peerDepartureGraceTimerRef.current = null;
+    }
+    if (joinTimeoutRef.current) {
+      clearTimeout(joinTimeoutRef.current);
+      joinTimeoutRef.current = null;
+    }
+    if (signalRetryTimerRef.current) {
+      clearTimeout(signalRetryTimerRef.current);
+      signalRetryTimerRef.current = null;
+    }
+  }, []);
+
   const closePeerConnectionOnly = useCallback(() => {
-    if (reconnectTimerRef.current) {
-      clearTimeout(reconnectTimerRef.current);
-      reconnectTimerRef.current = null;
+    if (iceRestartTimerRef.current) {
+      clearTimeout(iceRestartTimerRef.current);
+      iceRestartTimerRef.current = null;
     }
 
     if (pcRef.current) {
@@ -189,22 +243,50 @@ export function VideoCallRoom({
     makingOfferRef.current = false;
     ignoreOfferRef.current = false;
     isSettingRemoteAnswerPendingRef.current = false;
+    needsIceRestartRef.current = false;
   }, []);
 
-  const cleanupCallResources = useCallback(() => {
-    closePeerConnectionOnly();
-
-    if (socketRef.current) {
-      try {
-        socketRef.current.emit("consultation:leave", { appointmentId });
-        socketRef.current.removeAllListeners();
-        socketRef.current.disconnect();
-      } catch {
-        // Ignore teardown errors
+  const closeSocketOnly = useCallback(
+    ({ emitLeave = true }: { emitLeave?: boolean } = {}) => {
+      if (joinTimeoutRef.current) {
+        clearTimeout(joinTimeoutRef.current);
+        joinTimeoutRef.current = null;
       }
-      socketRef.current = null;
-    }
+      if (signalRetryTimerRef.current) {
+        clearTimeout(signalRetryTimerRef.current);
+        signalRetryTimerRef.current = null;
+      }
 
+      if (socketIoDetachRef.current) {
+        try {
+          socketIoDetachRef.current();
+        } catch {
+          // Ignore listener detach errors
+        }
+        socketIoDetachRef.current = null;
+      }
+
+      if (socketRef.current) {
+        const currentSocket = socketRef.current;
+        socketRef.current = null;
+        try {
+          if (currentSocket.io && typeof currentSocket.io.reconnection === "function") {
+            currentSocket.io.reconnection(false);
+          }
+          if (emitLeave && currentSocket.connected) {
+            currentSocket.emit("consultation:leave", { appointmentId });
+          }
+          currentSocket.removeAllListeners();
+          currentSocket.disconnect();
+        } catch {
+          // Ignore teardown errors
+        }
+      }
+    },
+    [appointmentId]
+  );
+
+  const stopLocalMediaResources = useCallback(() => {
     if (localStreamRef.current) {
       localStreamRef.current.getTracks().forEach((track) => {
         try {
@@ -220,7 +302,23 @@ export function VideoCallRoom({
     if (localVideoRef.current) {
       localVideoRef.current.srcObject = null;
     }
-  }, [appointmentId, closePeerConnectionOnly]);
+  }, []);
+
+  const cleanupCallResources = useCallback(
+    ({
+      emitLeave = true,
+      stopLocalMedia = true,
+    }: { emitLeave?: boolean; stopLocalMedia?: boolean } = {}) => {
+      clearResilienceTimers();
+      closePeerConnectionOnly();
+      closeSocketOnly({ emitLeave });
+
+      if (stopLocalMedia) {
+        stopLocalMediaResources();
+      }
+    },
+    [clearResilienceTimers, closePeerConnectionOnly, closeSocketOnly, stopLocalMediaResources]
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -273,9 +371,91 @@ export function VideoCallRoom({
       }
     }
 
-    function ensurePeerConnection(socket: Socket, initiateOffer: boolean): RTCPeerConnection {
+    function triggerOfferIfReady(
+      pc: RTCPeerConnection,
+      { forceIceRestart = false }: { forceIceRestart?: boolean } = {}
+    ) {
+      if (session.politePeer) return;
+      queueMicrotask(async () => {
+        const activeSocket = socketRef.current;
+        if (
+          cancelled ||
+          terminalReasonRef.current ||
+          pc !== pcRef.current ||
+          !activeSocket ||
+          !activeSocket.connected ||
+          pc.signalingState !== "stable" ||
+          makingOfferRef.current
+        ) {
+          return;
+        }
+        try {
+          makingOfferRef.current = true;
+          if (forceIceRestart && typeof pc.restartIce === "function") {
+            pc.restartIce();
+          }
+          await pc.setLocalDescription();
+          if (socketRef.current?.connected && pc === pcRef.current) {
+            socketRef.current.emit("webrtc:signal", {
+              appointmentId,
+              description: pc.localDescription,
+            });
+          }
+        } catch {
+          // Ignored; negotiationneeded/retry handles recovery
+        } finally {
+          makingOfferRef.current = false;
+        }
+      });
+    }
+
+    function clearPeerDepartureGraceTimer() {
+      if (peerDepartureGraceTimerRef.current) {
+        clearTimeout(peerDepartureGraceTimerRef.current);
+        peerDepartureGraceTimerRef.current = null;
+      }
+    }
+
+    function startPeerDepartureGraceWait(roleLabel?: string | null) {
+      clearPeerDepartureGraceTimer();
+      setConnectionWarning(
+        "The other participant's signaling connection was interrupted. Keeping audio & video active while waiting for them to reconnect..."
+      );
+      peerDepartureGraceTimerRef.current = setTimeout(() => {
+        peerDepartureGraceTimerRef.current = null;
+        if (cancelled || terminalReasonRef.current) return;
+        const activePc = pcRef.current;
+        if (isWebRtcMediaConnected(activePc)) {
+          // After grace period without peer returning to signaling room, close stale P2P session safely
+          closePeerConnectionOnly();
+        } else {
+          closePeerConnectionOnly();
+        }
+        setPeerConnected(false);
+        setPhase("waiting_for_peer");
+        setConnectionWarning(
+          "The other participant disconnected temporarily. Waiting for them to rejoin..."
+        );
+        onStatusSyncRef.current?.({
+          phase: "waiting_for_peer",
+          peerPresent: false,
+          ...(roleLabel === "doctor" ? { doctorReady: false } : {}),
+          lifecycle: "waiting",
+        });
+      }, PEER_DEPARTURE_GRACE_MS);
+    }
+
+    function ensurePeerConnection(initiateOffer: boolean): RTCPeerConnection {
+      if (isReusablePeerConnection(pcRef.current)) {
+        const existingPc = pcRef.current as RTCPeerConnection;
+        if (initiateOffer && !session.politePeer && !existingPc.localDescription) {
+          triggerOfferIfReady(existingPc);
+        }
+        return existingPc;
+      }
+
       if (pcRef.current) {
-        return pcRef.current;
+        closePeerConnectionOnly();
       }
 
       const pc = new RTCPeerConnection({
@@ -297,7 +477,7 @@ export function VideoCallRoom({
       }
 
       pc.ontrack = (event) => {
-        if (cancelled) return;
+        if (cancelled || pc !== pcRef.current) return;
         const incomingStreams = event.streams;
         if (incomingStreams && incomingStreams[0]) {
           if (remoteVideoRef.current) {
@@ -313,22 +493,35 @@ export function VideoCallRoom({
       };
 
       pc.onicecandidate = ({ candidate }) => {
-        if (cancelled || !candidate) return;
-        socket.emit("webrtc:signal", {
+        if (cancelled || pc !== pcRef.current || !candidate) return;
+        if (!socketRef.current?.connected) return;
+        socketRef.current.emit("webrtc:signal", {
           appointmentId,
           candidate: candidate.toJSON(),
         });
       };
 
       pc.onnegotiationneeded = async () => {
-        if (cancelled || !socket.connected || session.politePeer) return;
+        const activeSocket = socketRef.current;
+        if (
+          cancelled ||
+          terminalReasonRef.current ||
+          pc !== pcRef.current ||
+          !activeSocket ||
+          !activeSocket.connected ||
+          session.politePeer
+        ) {
+          return;
+        }
         try {
           makingOfferRef.current = true;
           await pc.setLocalDescription();
-          socket.emit("webrtc:signal", {
-            appointmentId,
-            description: pc.localDescription,
-          });
+          if (socketRef.current?.connected && pc === pcRef.current) {
+            socketRef.current.emit("webrtc:signal", {
+              appointmentId,
+              description: pc.localDescription,
+            });
+          }
         } catch {
           // Handled by connection recovery
         } finally {
@@ -337,25 +530,34 @@ export function VideoCallRoom({
       };
 
       pc.oniceconnectionstatechange = () => {
-        if (cancelled) return;
+        if (cancelled || pc !== pcRef.current) return;
         const state = pc.iceConnectionState;
 
         if (state === "checking") {
+          if (iceRestartTimerRef.current) {
+            clearTimeout(iceRestartTimerRef.current);
+            iceRestartTimerRef.current = null;
+          }
           setPhase("connecting");
-          setConnectionWarning("");
+          if (socketRef.current?.connected) {
+            setConnectionWarning("");
+          }
           void reportServerConnectionState("connecting");
           onStatusSyncRef.current?.({
             phase: "connecting",
             lifecycle: "connecting",
           });
         } else if (state === "connected" || state === "completed") {
-          if (reconnectTimerRef.current) {
-            clearTimeout(reconnectTimerRef.current);
-            reconnectTimerRef.current = null;
+          if (iceRestartTimerRef.current) {
+            clearTimeout(iceRestartTimerRef.current);
+            iceRestartTimerRef.current = null;
           }
+          needsIceRestartRef.current = false;
           setPhase("connected");
           setPeerConnected(true);
-          setConnectionWarning("");
+          if (socketRef.current?.connected) {
+            setConnectionWarning("");
+          }
           void reportServerConnectionState("in_consultation");
           onStatusSyncRef.current?.({
             phase: "connected",
@@ -364,25 +566,36 @@ export function VideoCallRoom({
             lifecycle: "in_consultation",
           });
         } else if (state === "disconnected") {
+          needsIceRestartRef.current = true;
           setPhase("reconnecting");
           setConnectionWarning("Network interruption detected — attempting to reconnect video call...");
           onStatusSyncRef.current?.({
             phase: "reconnecting",
             lifecycle: "connecting",
           });
-          if (!reconnectTimerRef.current && !session.politePeer) {
-            reconnectTimerRef.current = setTimeout(() => {
-              reconnectTimerRef.current = null;
-              if (!cancelled && pc.iceConnectionState === "disconnected") {
+          if (!iceRestartTimerRef.current && !session.politePeer) {
+            iceRestartTimerRef.current = setTimeout(() => {
+              iceRestartTimerRef.current = null;
+              if (
+                !cancelled &&
+                !terminalReasonRef.current &&
+                pc === pcRef.current &&
+                pc.iceConnectionState === "disconnected" &&
+                socketRef.current?.connected
+              ) {
                 try {
                   pc.restartIce();
                 } catch {
                   // Ignore if already closed
                 }
               }
-            }, 3500);
+            }, ICE_RESTART_DELAY_MS);
           }
         } else if (state === "failed") {
+          if (iceRestartTimerRef.current) {
+            clearTimeout(iceRestartTimerRef.current);
+            iceRestartTimerRef.current = null;
+          }
           setPhase("failed");
           setConnectionWarning(
             session.hasTurn
@@ -394,17 +607,20 @@ export function VideoCallRoom({
             phase: "failed",
             lifecycle: "connection_failed",
           });
-        } else if (state === "closed") {
+        } else if (state === "closed" && terminalReasonRef.current) {
           setPhase("ended");
         }
       };
 
       pc.onconnectionstatechange = () => {
-        if (cancelled) return;
+        if (cancelled || pc !== pcRef.current) return;
         if (pc.connectionState === "connected") {
+          needsIceRestartRef.current = false;
           setPhase("connected");
           setPeerConnected(true);
-          setConnectionWarning("");
+          if (socketRef.current?.connected) {
+            setConnectionWarning("");
+          }
           void reportServerConnectionState("in_consultation");
           onStatusSyncRef.current?.({
             phase: "connected",
@@ -423,28 +639,7 @@ export function VideoCallRoom({
       };
 
       if (initiateOffer && !session.politePeer) {
-        queueMicrotask(async () => {
-          if (
-            cancelled ||
-            !socket.connected ||
-            pc.signalingState !== "stable" ||
-            makingOfferRef.current
-          ) {
-            return;
-          }
-          try {
-            makingOfferRef.current = true;
-            await pc.setLocalDescription();
-            socket.emit("webrtc:signal", {
-              appointmentId,
-              description: pc.localDescription,
-            });
-          } catch {
-            // Ignored; negotiationneeded/retry handles recovery
-          } finally {
-            makingOfferRef.current = false;
-          }
-        });
+        triggerOfferIfReady(pc);
       }
 
       return pc;
@@ -465,72 +660,216 @@ export function VideoCallRoom({
     }
 
     async function startSession() {
-      cleanupCallResources();
+      const preserveLocalMedia =
+        !forceDeviceReacquireRef.current && hasLiveMediaTracks(localStreamRef.current);
+      forceDeviceReacquireRef.current = false;
+
+      cleanupCallResources({ emitLeave: true, stopLocalMedia: !preserveLocalMedia });
+      terminalReasonRef.current = null;
       reportedStateRef.current = "";
+      signalUnavailableRetryCountRef.current = 0;
+      lastSyncOfferAtRef.current = 0;
+      setReconnectAttempt(0);
+      setCanRetryConnection(true);
+      setSignalingStatus("connecting");
       setPhase("initializing");
       setPeerConnected(false);
       setConnectionWarning("");
 
       const token = localStorage.getItem("doctorMarkazToken");
       if (!token) {
+        terminalReasonRef.current = "unauthorized";
+        setCanRetryConnection(false);
+        setSignalingStatus("failed");
         setConnectionWarning("Your session expired. Please sign in again.");
         setPhase("failed");
         return;
       }
 
-      const stream = await acquireLocalMedia();
-      if (cancelled) {
-        stream?.getTracks().forEach((t) => t.stop());
-        return;
+      let stream: MediaStream | null = preserveLocalMedia ? localStreamRef.current : null;
+      if (!stream) {
+        stream = await acquireLocalMedia();
+        if (cancelled) {
+          stream?.getTracks().forEach((t) => t.stop());
+          return;
+        }
       }
 
       if (stream) {
+        stream.getAudioTracks().forEach((track) => {
+          track.enabled = !audioMutedRef.current;
+        });
+        stream.getVideoTracks().forEach((track) => {
+          track.enabled = !videoMutedRef.current;
+        });
         localStreamRef.current = stream;
         setHasLocalMedia(true);
-        if (localVideoRef.current) {
+        if (localVideoRef.current && localVideoRef.current.srcObject !== stream) {
           localVideoRef.current.srcObject = stream;
         }
       }
 
       const namespacePath = session.signalingNamespace || "/video-signaling";
+      const socketOptions = resolveSignalingSocketOptions(API_URL);
       const socket = io(`${API_URL}${namespacePath}`, {
-        path: "/socket.io",
+        ...socketOptions,
         auth: { token },
-        transports: ["websocket", "polling"],
-        reconnection: true,
-        reconnectionAttempts: 5,
       });
       socketRef.current = socket;
 
       const joinRoom = () => {
-        socket.emit(
-          "consultation:join",
-          { appointmentId },
-          (ack?: {
-            ok?: boolean;
-            peerPresent?: boolean;
-            peerRole?: string | null;
-            doctorReady?: boolean;
-            patientWaiting?: boolean;
-            message?: string;
-          }) => {
-            if (cancelled) return;
-            if (!ack?.ok) {
-              setConnectionWarning(ack?.message || "Unable to connect to video consultation room.");
-              setPhase("failed");
-              onStatusSyncRef.current?.({
-                phase: "failed",
-                lifecycle: "connection_failed",
-              });
-              return;
-            }
-            const nextDoctorReady = Boolean(ack.doctorReady) || (Boolean(ack.peerPresent) && ack.peerRole === "doctor");
-            const nextPatientWaiting =
-              Boolean(ack.patientWaiting) || (Boolean(ack.peerPresent) && ack.peerRole === "patient");
+        if (cancelled || socket !== socketRef.current || terminalReasonRef.current) return;
+        if (signalRetryTimerRef.current) {
+          clearTimeout(signalRetryTimerRef.current);
+          signalRetryTimerRef.current = null;
+        }
+        if (joinTimeoutRef.current) {
+          clearTimeout(joinTimeoutRef.current);
+          joinTimeoutRef.current = null;
+        }
 
-            if (ack.peerPresent) {
-              setPeerConnected(true);
+        const seq = ++joinSeqRef.current;
+        joinTimeoutRef.current = setTimeout(() => {
+          joinTimeoutRef.current = null;
+          if (cancelled || socket !== socketRef.current || seq !== joinSeqRef.current || terminalReasonRef.current) {
+            return;
+          }
+          setSignalingStatus("reconnecting");
+          setConnectionWarning("Room join timed out — retrying connection...");
+          if (!isWebRtcMediaConnected(pcRef.current)) {
+            setPhase("reconnecting");
+          }
+          if (socket.connected) {
+            joinRoom();
+          }
+        }, SIGNALING_JOIN_ACK_TIMEOUT_MS);
+
+        socket.emit("consultation:join", { appointmentId }, (ack?: SignalingJoinAck) => {
+          if (joinTimeoutRef.current) {
+            clearTimeout(joinTimeoutRef.current);
+            joinTimeoutRef.current = null;
+          }
+          if (
+            cancelled ||
+            socket !== socketRef.current ||
+            seq !== joinSeqRef.current ||
+            terminalReasonRef.current
+          ) {
+            return;
+          }
+
+          if (!ack?.ok) {
+            const failure = classifySignalingJoinFailure(ack);
+            if (failure.retryableWithBackoff) {
+              const attemptIdx = signalUnavailableRetryCountRef.current;
+              if (attemptIdx < SIGNALING_UNAVAILABLE_RETRY_DELAYS_MS.length) {
+                signalUnavailableRetryCountRef.current = attemptIdx + 1;
+                const delayMs = SIGNALING_UNAVAILABLE_RETRY_DELAYS_MS[attemptIdx];
+                setSignalingStatus("reconnecting");
+                setConnectionWarning(
+                  "Video signaling service is temporarily busy — retrying automatically..."
+                );
+                if (!isWebRtcMediaConnected(pcRef.current)) {
+                  setPhase("reconnecting");
+                }
+                signalRetryTimerRef.current = setTimeout(() => {
+                  signalRetryTimerRef.current = null;
+                  if (
+                    !cancelled &&
+                    socket === socketRef.current &&
+                    socket.connected &&
+                    !terminalReasonRef.current
+                  ) {
+                    joinRoom();
+                  }
+                }, delayMs);
+                return;
+              }
+            }
+
+            if (failure.disableReconnect) {
+              terminalReasonRef.current =
+                failure.kind === "ended" ? "ended" : "unauthorized";
+              if (failure.kind !== "rate_limited") {
+                setCanRetryConnection(false);
+              }
+              if (socket.io && typeof socket.io.reconnection === "function") {
+                socket.io.reconnection(false);
+              }
+              closePeerConnectionOnly();
+              closeSocketOnly({ emitLeave: false });
+            } else {
+              closePeerConnectionOnly();
+            }
+
+            setPeerConnected(false);
+            setSignalingStatus(failure.phase === "ended" ? "ended" : "failed");
+            setConnectionWarning(failure.message);
+            setPhase(failure.phase === "ended" ? "ended" : "failed");
+            onStatusSyncRef.current?.({
+              phase: failure.phase === "ended" ? "ended" : "failed",
+              peerPresent: false,
+              lifecycle: failure.kind === "ended" ? "completed" : "connection_failed",
+            });
+            return;
+          }
+
+          signalUnavailableRetryCountRef.current = 0;
+          setReconnectAttempt(0);
+          setSignalingStatus("connected");
+
+          const nextDoctorReady =
+            Boolean(ack.doctorReady) || (Boolean(ack.peerPresent) && ack.peerRole === "doctor");
+          const nextPatientWaiting =
+            Boolean(ack.patientWaiting) || (Boolean(ack.peerPresent) && ack.peerRole === "patient");
+
+          if (ack.peerPresent) {
+            clearPeerDepartureGraceTimer();
+            setPeerConnected(true);
+            const existingPc = pcRef.current;
+
+            if (isReusablePeerConnection(existingPc)) {
+              const activePc = ensurePeerConnection(false);
+              if (isWebRtcMediaConnected(activePc)) {
+                setPhase("connected");
+                setConnectionWarning("");
+                onStatusSyncRef.current?.({
+                  phase: "connected",
+                  peerPresent: true,
+                  peerRole: ack.peerRole || null,
+                  doctorReady: nextDoctorReady,
+                  patientWaiting: nextPatientWaiting,
+                  lifecycle: "in_consultation",
+                });
+                if (needsIceRestartRef.current && !session.politePeer) {
+                  needsIceRestartRef.current = false;
+                  triggerOfferIfReady(activePc, { forceIceRestart: true });
+                }
+              } else {
+                const nextPhase =
+                  activePc.iceConnectionState === "disconnected" ? "reconnecting" : "connecting";
+                setPhase(nextPhase);
+                setConnectionWarning("");
+                onStatusSyncRef.current?.({
+                  phase: nextPhase,
+                  peerPresent: true,
+                  peerRole: ack.peerRole || null,
+                  doctorReady: nextDoctorReady,
+                  patientWaiting: nextPatientWaiting,
+                  lifecycle: "connecting",
+                });
+                if (!session.politePeer) {
+                  if (needsIceRestartRef.current || activePc.iceConnectionState === "disconnected") {
+                    needsIceRestartRef.current = false;
+                    triggerOfferIfReady(activePc, { forceIceRestart: true });
+                  } else if (!activePc.localDescription) {
+                    triggerOfferIfReady(activePc);
+                  }
+                }
+              }
+            } else {
               setPhase("connecting");
+              setConnectionWarning("");
               onStatusSyncRef.current?.({
                 phase: "connecting",
                 peerPresent: true,
@@ -539,11 +878,17 @@ export function VideoCallRoom({
                 patientWaiting: nextPatientWaiting,
                 lifecycle: "connecting",
               });
-              closePeerConnectionOnly();
-              ensurePeerConnection(socket, !session.politePeer);
+              ensurePeerConnection(!session.politePeer);
+            }
+          } else {
+            if (isWebRtcMediaConnected(pcRef.current)) {
+              setPhase("connected");
+              startPeerDepartureGraceWait(ack.peerRole);
             } else {
+              closePeerConnectionOnly();
               setPeerConnected(false);
               setPhase("waiting_for_peer");
+              setConnectionWarning("");
               onStatusSyncRef.current?.({
                 phase: "waiting_for_peer",
                 peerPresent: false,
@@ -553,31 +898,190 @@ export function VideoCallRoom({
               });
             }
           }
+        });
+      };
+
+      const onManagerReconnectAttempt = (attempt: number) => {
+        if (cancelled || socket !== socketRef.current || terminalReasonRef.current) return;
+        setReconnectAttempt(attempt);
+        setSignalingStatus("reconnecting");
+        if (isWebRtcMediaConnected(pcRef.current)) {
+          setConnectionWarning(
+            `Signaling connection interrupted — reconnecting room link (${attempt}/${MAX_SIGNALING_RECONNECT_ATTEMPTS}) while audio & video remain active...`
+          );
+        } else {
+          setPhase("reconnecting");
+          setConnectionWarning(
+            `Connection interrupted — attempting to reconnect (${attempt}/${MAX_SIGNALING_RECONNECT_ATTEMPTS})...`
+          );
+          onStatusSyncRef.current?.({
+            phase: "reconnecting",
+            lifecycle: "connecting",
+          });
+        }
+      };
+
+      const onManagerReconnectError = () => {
+        if (cancelled || socket !== socketRef.current || terminalReasonRef.current) return;
+        setSignalingStatus("reconnecting");
+        setConnectionWarning(
+          isWebRtcMediaConnected(pcRef.current)
+            ? "Signaling reconnect attempt failed — retrying while keeping P2P media active..."
+            : "Temporary signaling reconnection issue — retrying automatically..."
         );
       };
 
-      socket.on("connect", () => {
-        if (!cancelled) {
+      const onManagerReconnect = () => {
+        if (cancelled || socket !== socketRef.current || terminalReasonRef.current) return;
+        setReconnectAttempt(0);
+        // Socket "connect" handler emits consultation:join cleanly; ensure warning clears if already connected
+        if (isWebRtcMediaConnected(pcRef.current)) {
           setConnectionWarning("");
-          joinRoom();
         }
+      };
+
+      const onManagerReconnectFailed = () => {
+        if (cancelled || socket !== socketRef.current || terminalReasonRef.current) return;
+        clearResilienceTimers();
+        closePeerConnectionOnly();
+        setPeerConnected(false);
+        setSignalingStatus("failed");
+        setPhase("failed");
+        setConnectionWarning(
+          "Unable to reconnect to the live consultation room after multiple attempts. Click Retry Connection to try again or Exit to Dashboard."
+        );
+        void reportServerConnectionState("connection_failed", "Signaling reconnection exhausted");
+        onStatusSyncRef.current?.({
+          phase: "failed",
+          peerPresent: false,
+          lifecycle: "connection_failed",
+        });
+      };
+
+      if (socket.io && typeof socket.io.on === "function") {
+        socket.io.on("reconnect_attempt", onManagerReconnectAttempt);
+        socket.io.on("reconnect_error", onManagerReconnectError);
+        socket.io.on("reconnect", onManagerReconnect);
+        socket.io.on("reconnect_failed", onManagerReconnectFailed);
+        socketIoDetachRef.current = () => {
+          socket.io.off?.("reconnect_attempt", onManagerReconnectAttempt);
+          socket.io.off?.("reconnect_error", onManagerReconnectError);
+          socket.io.off?.("reconnect", onManagerReconnect);
+          socket.io.off?.("reconnect_failed", onManagerReconnectFailed);
+        };
+      }
+
+      socket.on("connect", () => {
+        if (cancelled || socket !== socketRef.current || terminalReasonRef.current) return;
+        setReconnectAttempt(0);
+        joinRoom();
       });
 
-      socket.on("connect_error", () => {
-        if (!cancelled) {
-          setConnectionWarning(
-            "Unable to reach the live signaling service. Please ensure the consultation server supports WebSocket connections."
-          );
+      socket.on("disconnect", (reason?: string) => {
+        if (cancelled || socket !== socketRef.current || terminalReasonRef.current) return;
+        if (joinTimeoutRef.current) {
+          clearTimeout(joinTimeoutRef.current);
+          joinTimeoutRef.current = null;
+        }
+        if (signalRetryTimerRef.current) {
+          clearTimeout(signalRetryTimerRef.current);
+          signalRetryTimerRef.current = null;
+        }
+
+        if (reason === "io server disconnect") {
+          setSignalingStatus("failed");
           setPhase("failed");
+          setPeerConnected(false);
+          closePeerConnectionOnly();
+          setConnectionWarning(
+            "Your signaling connection was closed by the server. Click Retry Connection to rejoin or Exit to Dashboard."
+          );
           onStatusSyncRef.current?.({
             phase: "failed",
+            peerPresent: false,
             lifecycle: "connection_failed",
+          });
+          return;
+        }
+
+        if (reason === "io client disconnect") {
+          return;
+        }
+
+        // Recoverable transport close (including 300s Vercel WebSocket rollover): preserve PC & MediaStreams!
+        setSignalingStatus("reconnecting");
+        if (isWebRtcMediaConnected(pcRef.current)) {
+          setConnectionWarning(
+            "Signaling connection interrupted — reconnecting room link automatically (audio & video remain active)..."
+          );
+        } else {
+          setPhase("reconnecting");
+          setConnectionWarning(
+            "Signaling connection interrupted — reconnecting to consultation room..."
+          );
+          onStatusSyncRef.current?.({
+            phase: "reconnecting",
+            lifecycle: "connecting",
           });
         }
       });
 
+      socket.on("connect_error", (err?: { message?: string }) => {
+        if (cancelled || socket !== socketRef.current || terminalReasonRef.current) return;
+        const msg = err?.message || "";
+        const authRejected = isAuthHandshakeErrorMessage(msg);
+        const socketWillRetry = !authRejected && socket.active !== false;
+
+        if (authRejected) {
+          terminalReasonRef.current = "unauthorized";
+          setCanRetryConnection(false);
+          if (socket.io && typeof socket.io.reconnection === "function") {
+            socket.io.reconnection(false);
+          }
+          closePeerConnectionOnly();
+          setPeerConnected(false);
+          setSignalingStatus("failed");
+          setPhase("failed");
+          setConnectionWarning(
+            "Consultation authentication failed or your session expired. Please return to the dashboard and sign in again."
+          );
+          onStatusSyncRef.current?.({
+            phase: "failed",
+            peerPresent: false,
+            lifecycle: "connection_failed",
+          });
+          return;
+        }
+
+        if (socketWillRetry) {
+          setSignalingStatus("reconnecting");
+          if (isWebRtcMediaConnected(pcRef.current)) {
+            setConnectionWarning(
+              "Temporary signaling error — retrying room connection while keeping media active..."
+            );
+          } else {
+            setPhase("reconnecting");
+            setConnectionWarning("Reconnecting to live signaling service...");
+          }
+          return;
+        }
+
+        setSignalingStatus("failed");
+        setPeerConnected(false);
+        closePeerConnectionOnly();
+        setConnectionWarning(
+          "Unable to reach the live signaling service. Please ensure the consultation server supports WebSocket connections."
+        );
+        setPhase("failed");
+        onStatusSyncRef.current?.({
+          phase: "failed",
+          peerPresent: false,
+          lifecycle: "connection_failed",
+        });
+      });
+
       socket.on("consultation:doctor_ready", () => {
-        if (cancelled) return;
+        if (cancelled || socket !== socketRef.current || terminalReasonRef.current) return;
         onStatusSyncRef.current?.({
           doctorReady: true,
           lifecycle: "in_consultation",
@@ -585,7 +1089,7 @@ export function VideoCallRoom({
       });
 
       socket.on("consultation:patient_waiting", () => {
-        if (cancelled) return;
+        if (cancelled || socket !== socketRef.current || terminalReasonRef.current) return;
         onStatusSyncRef.current?.({
           patientWaiting: true,
           lifecycle: "waiting",
@@ -593,9 +1097,63 @@ export function VideoCallRoom({
       });
 
       socket.on("peer:joined", (payload?: { role?: string }) => {
-        if (cancelled) return;
+        if (cancelled || socket !== socketRef.current || terminalReasonRef.current) return;
+        clearPeerDepartureGraceTimer();
         setPeerConnected(true);
         setConnectionWarning("");
+
+        const existingPc = pcRef.current;
+        if (isReusablePeerConnection(existingPc)) {
+          const activePc = ensurePeerConnection(false);
+          if (isWebRtcMediaConnected(activePc)) {
+            setPhase("connected");
+            onStatusSyncRef.current?.({
+              phase: "connected",
+              peerPresent: true,
+              peerRole: payload?.role || null,
+              ...(payload?.role === "doctor" ? { doctorReady: true } : {}),
+              ...(payload?.role === "patient" ? { patientWaiting: true } : {}),
+              lifecycle: "in_consultation",
+            });
+            // Send a gentle, debounced sync offer if we are the impolite peer in case the peer reloaded their tab
+            const now = Date.now();
+            if (
+              !session.politePeer &&
+              activePc.signalingState === "stable" &&
+              !makingOfferRef.current &&
+              now - lastSyncOfferAtRef.current >= PEER_SYNC_OFFER_COOLDOWN_MS
+            ) {
+              lastSyncOfferAtRef.current = now;
+              triggerOfferIfReady(activePc);
+            }
+          } else {
+            const nextPhase =
+              activePc.iceConnectionState === "disconnected" ? "reconnecting" : "connecting";
+            setPhase(nextPhase);
+            onStatusSyncRef.current?.({
+              phase: nextPhase,
+              peerPresent: true,
+              peerRole: payload?.role || null,
+              ...(payload?.role === "doctor" ? { doctorReady: true } : {}),
+              ...(payload?.role === "patient" ? { patientWaiting: true } : {}),
+              lifecycle: "connecting",
+            });
+            if (!session.politePeer) {
+              if (needsIceRestartRef.current || activePc.iceConnectionState === "disconnected") {
+                needsIceRestartRef.current = false;
+                triggerOfferIfReady(activePc, { forceIceRestart: true });
+              } else {
+                const now = Date.now();
+                if (now - lastSyncOfferAtRef.current >= PEER_SYNC_OFFER_COOLDOWN_MS) {
+                  lastSyncOfferAtRef.current = now;
+                  triggerOfferIfReady(activePc);
+                }
+              }
+            }
+          }
+          return;
+        }
+
         setPhase("connecting");
         onStatusSyncRef.current?.({
           phase: "connecting",
@@ -605,16 +1163,25 @@ export function VideoCallRoom({
           ...(payload?.role === "patient" ? { patientWaiting: true } : {}),
           lifecycle: "connecting",
         });
-        closePeerConnectionOnly();
-        ensurePeerConnection(socket, !session.politePeer);
+        ensurePeerConnection(!session.politePeer);
       });
 
-      socket.on("peer:left", (payload?: { role?: string }) => {
-        if (cancelled) return;
+      socket.on("peer:left", (payload?: { role?: string; reason?: string }) => {
+        if (cancelled || socket !== socketRef.current || terminalReasonRef.current) return;
+        const explicitLeave = isExplicitPeerLeaveReason(payload?.reason);
+
+        if (!explicitLeave && isWebRtcMediaConnected(pcRef.current)) {
+          startPeerDepartureGraceWait(payload?.role);
+          return;
+        }
+
+        clearPeerDepartureGraceTimer();
         setPeerConnected(false);
         setPhase("waiting_for_peer");
         setConnectionWarning(
-          "The other participant disconnected temporarily. Waiting for them to rejoin..."
+          explicitLeave
+            ? "The other participant left the consultation room. Waiting for them to rejoin..."
+            : "The other participant disconnected temporarily. Waiting for them to rejoin..."
         );
         onStatusSyncRef.current?.({
           phase: "waiting_for_peer",
@@ -626,8 +1193,8 @@ export function VideoCallRoom({
       });
 
       socket.on("webrtc:signal", async ({ description, candidate }) => {
-        if (cancelled) return;
-        const pc = ensurePeerConnection(socket, false);
+        if (cancelled || socket !== socketRef.current || terminalReasonRef.current) return;
+        let pc = ensurePeerConnection(false);
         try {
           if (description) {
             const readyForOffer =
@@ -648,10 +1215,12 @@ export function VideoCallRoom({
 
             if (description.type === "offer") {
               await pc.setLocalDescription();
-              socket.emit("webrtc:signal", {
-                appointmentId,
-                description: pc.localDescription,
-              });
+              if (socketRef.current?.connected && pc === pcRef.current) {
+                socketRef.current.emit("webrtc:signal", {
+                  appointmentId,
+                  description: pc.localDescription,
+                });
+              }
             }
           } else if (candidate) {
             if (!pc.remoteDescription) {
@@ -665,27 +1234,40 @@ export function VideoCallRoom({
             }
           }
         } catch {
-          // Ignore transient negotiation race
+          isSettingRemoteAnswerPendingRef.current = false;
+          // If an incoming offer/answer fails against a stale DTLS/peer state (e.g., remote reload),
+          // rebuild only the PeerConnection cleanly while preserving local camera/mic streams.
+          if (description && !cancelled && !terminalReasonRef.current && socket === socketRef.current) {
+            closePeerConnectionOnly();
+            pc = ensurePeerConnection(!session.politePeer);
+          }
         }
       });
 
       socket.on("consultation:superseded", (data?: { message?: string }) => {
-        if (cancelled) return;
+        if (cancelled || socket !== socketRef.current) return;
+        terminalReasonRef.current = "superseded";
+        setSignalingStatus("ended");
+        setPeerConnected(false);
         setConnectionWarning(data?.message || "Video session was opened in another browser tab.");
         setPhase("ended");
         onStatusSyncRef.current?.({ phase: "ended", peerPresent: false });
-        cleanupCallResources();
+        cleanupCallResources({ emitLeave: false, stopLocalMedia: true });
       });
 
       socket.on("consultation:ended", () => {
-        if (cancelled) return;
+        if (cancelled || socket !== socketRef.current) return;
+        terminalReasonRef.current = "ended";
+        setSignalingStatus("ended");
+        setPeerConnected(false);
+        setConnectionWarning("");
         setPhase("ended");
         onStatusSyncRef.current?.({
           phase: "ended",
           peerPresent: false,
           lifecycle: "completed",
         });
-        cleanupCallResources();
+        cleanupCallResources({ emitLeave: false, stopLocalMedia: true });
         onLeaveRef.current();
       });
     }
@@ -699,7 +1281,8 @@ export function VideoCallRoom({
 
     return () => {
       cancelled = true;
-      cleanupCallResources();
+      terminalReasonRef.current = terminalReasonRef.current || "user_left";
+      cleanupCallResources({ emitLeave: true, stopLocalMedia: false });
     };
   }, [
     appointmentId,
@@ -708,10 +1291,19 @@ export function VideoCallRoom({
     session.politePeer,
     session.signalingNamespace,
     retryNonce,
+    clearResilienceTimers,
     closePeerConnectionOnly,
+    closeSocketOnly,
     cleanupCallResources,
     reportServerConnectionState,
   ]);
+
+  // Stop local camera & microphone tracks only when VideoCallRoom unmounts (preserved across Retry Connection)
+  useEffect(() => {
+    return () => {
+      stopLocalMediaResources();
+    };
+  }, [stopLocalMediaResources]);
 
   const handleToggleAudio = () => {
     const stream = localStreamRef.current;
@@ -747,36 +1339,41 @@ export function VideoCallRoom({
     }
   };
 
+  const handleRetryConnection = () => {
+    forceDeviceReacquireRef.current = false;
+    setRetryNonce((n) => n + 1);
+  };
+
+  const handleRetryDevices = () => {
+    forceDeviceReacquireRef.current = true;
+    setRetryNonce((n) => n + 1);
+  };
+
   const handleConfirmedLeave = () => {
+    terminalReasonRef.current = "user_left";
     setConfirmEndMode(null);
-    cleanupCallResources();
+    cleanupCallResources({ emitLeave: true, stopLocalMedia: true });
     onLeave();
   };
 
   const handleConfirmedComplete = async () => {
+    terminalReasonRef.current = "ended";
     setConfirmEndMode(null);
-    cleanupCallResources();
+    cleanupCallResources({ emitLeave: true, stopLocalMedia: true });
     if (onDoctorComplete) {
       await onDoctorComplete();
     }
   };
 
-  const statusLabel =
-    phase === "connected"
-      ? "Connected (Encrypted P2P)"
-      : phase === "connecting"
-      ? "Connecting..."
-      : phase === "reconnecting"
-      ? "Reconnecting..."
-      : phase === "waiting_for_peer"
-      ? session.participantRole === "doctor"
-        ? "Waiting for Patient"
-        : "Waiting for Doctor"
-      : phase === "failed"
-      ? "Connection Failed"
-      : phase === "ended"
-      ? "Call Ended"
-      : "Preparing Camera & Mic...";
+  const displayState = computeRoomDisplayState({
+    phase,
+    signalingStatus,
+    peerConnected,
+    participantRole: session.participantRole,
+    reconnectAttempt,
+    maxReconnectAttempts: MAX_SIGNALING_RECONNECT_ATTEMPTS,
+  });
+  const statusLabel = displayState.statusLabel;
 
   return (
     <div
@@ -798,7 +1395,7 @@ export function VideoCallRoom({
               : "Native WebRTC P2P mode (public STUN only): TURN relay credentials are not configured in this environment. Calls on strict symmetric NATs, hospital firewalls, or carrier CGNAT may fail to connect without an external TURN server.")}
         </span>
         <div className="flex items-center gap-3 shrink-0 font-bold">
-          {phase === "connected" && (
+          {displayState.showConnectedTimer && (
             <span className="rounded-full bg-emerald-600 px-2.5 py-0.5 text-[11px] font-mono text-white">
               {formatDuration(durationSeconds)}
             </span>
@@ -816,7 +1413,7 @@ export function VideoCallRoom({
           </div>
           <button
             type="button"
-            onClick={() => setRetryNonce((n) => n + 1)}
+            onClick={handleRetryDevices}
             className="rounded-lg border border-rose-300 bg-white px-3.5 py-1.5 text-xs font-bold text-rose-700 hover:bg-rose-100 transition self-start sm:self-auto cursor-pointer shrink-0"
           >
             Retry Devices
@@ -825,25 +1422,36 @@ export function VideoCallRoom({
       )}
 
       {/* Connection / NAT / Disconnection Banner */}
-      {connectionWarning && (
+      {(connectionWarning || phase === "failed") && (
         <div
           className={`border-b px-4 py-2.5 text-xs font-semibold flex flex-col sm:flex-row sm:items-center justify-between gap-2 ${
-            phase === "reconnecting"
+            phase === "reconnecting" || signalingStatus === "reconnecting"
               ? "bg-amber-50 border-amber-200 text-amber-900"
-              : phase === "failed"
+              : phase === "failed" || signalingStatus === "failed"
               ? "bg-rose-50 border-rose-200 text-rose-800"
               : "bg-slate-100 border-slate-200 text-slate-800"
           }`}
         >
-          <span>{connectionWarning}</span>
-          {phase === "failed" && (
-            <button
-              type="button"
-              onClick={() => setRetryNonce((n) => n + 1)}
-              className="rounded-lg bg-[#0F766E] px-3.5 py-1.5 text-xs font-bold text-white hover:bg-[#115E59] transition self-start sm:self-auto cursor-pointer shrink-0"
-            >
-              Retry Connection
-            </button>
+          <span>{connectionWarning || "Unable to connect to the consultation room."}</span>
+          {(phase === "failed" || phase === "ended") && (
+            <div className="flex flex-wrap items-center gap-2 self-start sm:self-auto shrink-0">
+              {phase === "failed" && canRetryConnection && (
+                <button
+                  type="button"
+                  onClick={handleRetryConnection}
+                  className="rounded-lg bg-[#0F766E] px-3.5 py-1.5 text-xs font-bold text-white hover:bg-[#115E59] transition cursor-pointer"
+                >
+                  Retry Connection
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={handleConfirmedLeave}
+                className="rounded-lg border border-slate-300 bg-white px-3.5 py-1.5 text-xs font-bold text-slate-700 hover:bg-slate-100 transition cursor-pointer"
+              >
+                Exit to Dashboard
+              </button>
+            </div>
           )}
         </div>
       )}
@@ -858,14 +1466,23 @@ export function VideoCallRoom({
           className="w-full h-full object-cover"
         />
 
-        {(!peerConnected || phase === "waiting_for_peer" || phase === "initializing" || phase === "reconnecting") && (
+        {displayState.showStageOverlay && (
           <div className="absolute inset-0 flex flex-col items-center justify-center bg-slate-950/80 text-white p-6 text-center pointer-events-none">
             <div className="h-12 w-12 rounded-2xl bg-indigo-500/20 border border-indigo-400/40 flex items-center justify-center text-2xl mb-3">
-              {phase === "reconnecting" ? "🔄" : "📹"}
+              {phase === "reconnecting" || signalingStatus === "reconnecting"
+                ? "🔄"
+                : phase === "failed" || phase === "ended"
+                ? "⚠️"
+                : "📹"}
             </div>
             <p className="text-sm sm:text-base font-bold">{statusLabel}</p>
             <p className="text-xs text-slate-300 mt-1.5 max-w-md leading-relaxed">
-              {phase === "reconnecting"
+              {phase === "failed"
+                ? connectionWarning ||
+                  "The video consultation connection could not be restored."
+                : phase === "ended"
+                ? connectionWarning || "This video consultation session has ended."
+                : phase === "reconnecting" || signalingStatus === "reconnecting"
                 ? "Trying to restore your audio & video connection automatically..."
                 : session.participantRole === "doctor"
                 ? "Your camera and microphone are ready. Video will start automatically when the patient joins the room."

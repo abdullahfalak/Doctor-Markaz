@@ -1527,7 +1527,7 @@ test("PUT /api/doctor/profile handles missing or null verification_status safely
   }
 });
 
-test("Vercel serverless runtime suppresses app.listen and exports a callable Express handler", () => {
+test("Vercel serverless runtime suppresses listen, attaches Socket.IO signaling, and exports http.Server with app/pool references", async () => {
   const mockPool = {
     on() {},
     async query(sql) {
@@ -1558,6 +1558,7 @@ test("Vercel serverless runtime suppresses app.listen and exports a callable Exp
 
   const prevDisable = process.env.DISABLE_SERVER_LISTEN;
   const prevVercel = process.env.VERCEL;
+  const prevVideoEnabled = process.env.VIDEO_CONSULTATION_ENABLED;
   const origListen = http.Server.prototype.listen;
   let listenCalls = 0;
 
@@ -1578,22 +1579,32 @@ test("Vercel serverless runtime suppresses app.listen and exports a callable Exp
     return originalLoad.apply(this, arguments);
   };
 
+  let vercelExport = null;
   try {
     delete process.env.DISABLE_SERVER_LISTEN;
+    delete process.env.VIDEO_CONSULTATION_ENABLED;
     process.env.VERCEL = "1";
     delete require.cache[require.resolve("../routes/doctorVerificationRoutes")];
     delete require.cache[require.resolve("../server")];
-    const vercelExport = require("../server");
+    vercelExport = require("../server");
     assert.equal(listenCalls, 0);
-    assert.equal(typeof vercelExport, "function");
-    assert.equal(vercelExport.app, vercelExport);
+    assert.equal(vercelExport instanceof http.Server, true);
+    assert.equal(typeof vercelExport.app, "function");
     assert.equal(vercelExport.pool, mockPool);
+    assert.ok(vercelExport.io);
+    assert.equal(typeof vercelExport.attachVideoSignaling, "function");
+    assert.equal(typeof vercelExport.createGracefulShutdown, "function");
   } finally {
+    if (vercelExport?.io && typeof vercelExport.io.close === "function") {
+      await new Promise((resolve) => vercelExport.io.close(() => resolve()));
+    }
     http.Server.prototype.listen = origListen;
     Module._load = originalLoad;
     if (prevDisable === undefined) delete process.env.DISABLE_SERVER_LISTEN;
     else process.env.DISABLE_SERVER_LISTEN = prevDisable;
     if (prevVercel === undefined) delete process.env.VERCEL;
     else process.env.VERCEL = prevVercel;
+    if (prevVideoEnabled === undefined) delete process.env.VIDEO_CONSULTATION_ENABLED;
+    else process.env.VIDEO_CONSULTATION_ENABLED = prevVideoEnabled;
   }
 });

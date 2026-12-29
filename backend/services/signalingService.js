@@ -7,7 +7,10 @@
  */
 
 const { Server } = require("socket.io");
+const { createAdapter } = require("@socket.io/redis-adapter");
+const Redis = require("ioredis");
 const jwt = require("jsonwebtoken");
+const { isDeployedEnvironment, isVercelRuntime } = require("../config/env");
 const { verifyAuthToken } = require("../utils/jwtUtils");
 const { verifyActiveSession } = require("../middleware/authMiddleware");
 const {
@@ -17,6 +20,196 @@ const {
 } = require("./videoService");
 
 let signalingNamespaceRef = null;
+let ensureSignalingReadyRef = null;
+const MAX_SIGNALING_REDIS_WAIT_MS = 3000;
+
+function parseRedisUrl(rawUrl, { requireTls = isDeployedEnvironment() } = {}) {
+  const trimmed =
+    typeof rawUrl === "string" ? rawUrl.trim().replace(/^["']|["']$/g, "") : "";
+  if (!trimmed) {
+    return null;
+  }
+
+  let parsed;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error("Redis configuration error: Invalid REDIS_URL format.");
+  }
+
+  const protocol = parsed.protocol.toLowerCase();
+  if (protocol !== "rediss:" && protocol !== "redis:") {
+    throw new Error("Redis configuration error: REDIS_URL must use rediss:// or redis://.");
+  }
+
+  if (requireTls && protocol !== "rediss:") {
+    throw new Error(
+      "Redis configuration error: REDIS_URL must use rediss:// (TLS) in deployed environments."
+    );
+  }
+
+  return trimmed;
+}
+
+function isRedisSignalingRequired() {
+  return (
+    process.env.REQUIRE_REDIS_SIGNALING === "true" ||
+    process.env.REQUIRE_SHARED_REDIS === "true" ||
+    (isVercelRuntime() && isVideoFeatureEnabled())
+  );
+}
+
+function defaultCreateRedisClient(redisUrl) {
+  const useTls = redisUrl.toLowerCase().startsWith("rediss://");
+  return new Redis(redisUrl, {
+    ...(useTls ? { tls: { rejectUnauthorized: true } } : {}),
+    enableReadyCheck: true,
+    enableOfflineQueue: true,
+    connectTimeout: 2500,
+    commandTimeout: 2500,
+    maxRetriesPerRequest: 2,
+    retryStrategy: (times) => (times <= 3 ? Math.min(times * 100, 300) : 2000),
+  });
+}
+
+function trackSubscriberSubscriptions(subClient) {
+  const subscriptionPromises = [];
+  if (!subClient) {
+    return subscriptionPromises;
+  }
+
+  const wrapMethod = (methodName) => {
+    if (typeof subClient[methodName] !== "function") return;
+    const origMethod = subClient[methodName].bind(subClient);
+    subClient[methodName] = (...args) => {
+      const result = origMethod(...args);
+      const tracked = Promise.resolve(result);
+      tracked.catch(() => {});
+      subscriptionPromises.push(tracked);
+      return result;
+    };
+  };
+
+  wrapMethod("subscribe");
+  wrapMethod("psubscribe");
+  wrapMethod("pSubscribe");
+  return subscriptionPromises;
+}
+
+function waitForRedisClientReady(client, deadlineMs) {
+  if (!client) {
+    return Promise.reject(new Error("Redis client not initialized."));
+  }
+  if (client.status === "end") {
+    return Promise.reject(new Error("Redis client connection ended."));
+  }
+  if (client.status === "ready" || client.status === undefined) {
+    return Promise.resolve();
+  }
+
+  const remainingMs = deadlineMs - Date.now();
+  if (remainingMs <= 0) {
+    return Promise.reject(new Error("Timed out waiting for Redis client readiness."));
+  }
+
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    let timer = null;
+
+    const cleanup = () => {
+      if (timer) {
+        clearTimeout(timer);
+        timer = null;
+      }
+      if (typeof client.off === "function") {
+        client.off("ready", onReady);
+        client.off("end", onEnd);
+      } else if (typeof client.removeListener === "function") {
+        client.removeListener("ready", onReady);
+        client.removeListener("end", onEnd);
+      }
+    };
+
+    const onReady = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      resolve();
+    };
+
+    const onEnd = () => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error("Redis client closed before becoming ready."));
+    };
+
+    timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error("Timed out waiting for Redis client readiness."));
+    }, remainingMs);
+    if (typeof timer.unref === "function") {
+      timer.unref();
+    }
+
+    if (typeof client.on === "function") {
+      client.on("ready", onReady);
+      client.on("end", onEnd);
+    }
+
+    // Re-check synchronously in case state transitioned before listener attachment
+    if (client.status === "ready") {
+      onReady();
+    } else if (client.status === "end") {
+      onEnd();
+    }
+  });
+}
+
+async function supersedeLocalSocket(nsp, socketId, { roomKey, appointmentId, message }) {
+  const localTarget = nsp.sockets.get(socketId);
+  if (!localTarget) {
+    return false;
+  }
+
+  localTarget.emit("consultation:superseded", {
+    appointmentId,
+    message,
+  });
+  if (localTarget.data) {
+    localTarget.data.activeAppointmentId = null;
+  }
+  if (roomKey && typeof localTarget.leave === "function") {
+    localTarget.leave(roomKey);
+  }
+  // Allow current-tick WebSocket frame write to flush before closing transport
+  await new Promise((resolve) => setImmediate(resolve));
+  if (typeof localTarget.disconnect === "function") {
+    localTarget.disconnect(true);
+  }
+  return true;
+}
+
+async function closeRedisClientSafely(client) {
+  if (!client) return;
+  try {
+    if (typeof client.quit === "function" && client.status !== "end") {
+      await client.quit();
+      return;
+    }
+  } catch {
+    // Fall back to hard disconnect if graceful QUIT fails
+  }
+  try {
+    if (typeof client.disconnect === "function") {
+      client.disconnect();
+    }
+  } catch {
+    // Ignore disconnect errors on shutdown
+  }
+}
 
 const SIGNALING_MAX_HTTP_BUFFER_BYTES = 128 * 1024;
 const SIGNALING_MAX_PAYLOAD_BYTES = 64 * 1024;
@@ -73,7 +266,31 @@ function getRoomKey(appointmentId) {
   return `appt:${Number(appointmentId)}`;
 }
 
-function attachVideoSignaling(httpServer, { jwtSecret, isOriginAllowed } = {}) {
+function attachVideoSignaling(
+  httpServer,
+  {
+    jwtSecret,
+    isOriginAllowed,
+    redisUrl,
+    requireRedis,
+    redisReadyTimeoutMs = MAX_SIGNALING_REDIS_WAIT_MS,
+    createRedisClient = defaultCreateRedisClient,
+    createRedisAdapter = createAdapter,
+  } = {}
+) {
+  const effectiveRedisUrl = parseRedisUrl(
+    redisUrl !== undefined ? redisUrl : process.env.REDIS_URL,
+    { requireTls: isDeployedEnvironment() }
+  );
+  const redisMandatory =
+    typeof requireRedis === "boolean" ? requireRedis : isRedisSignalingRequired();
+
+  if (redisMandatory && !effectiveRedisUrl) {
+    throw new Error(
+      "Startup aborted: REDIS_URL is required for distributed video signaling in Vercel/multi-instance deployments."
+    );
+  }
+
   const io = new Server(httpServer, {
     path: "/socket.io",
     maxHttpBufferSize: SIGNALING_MAX_HTTP_BUFFER_BYTES,
@@ -90,9 +307,161 @@ function attachVideoSignaling(httpServer, { jwtSecret, isOriginAllowed } = {}) {
     },
   });
 
+  let pubClient = null;
+  let subClient = null;
+  let adapterSubPromises = [];
+  let closingIo = false;
+  const redisState = {
+    enabled: false,
+    mandatory: redisMandatory,
+    failed: false,
+  };
+
+  if (effectiveRedisUrl) {
+    try {
+      pubClient = createRedisClient(effectiveRedisUrl);
+      subClient = typeof pubClient.duplicate === "function"
+        ? pubClient.duplicate()
+        : createRedisClient(effectiveRedisUrl);
+
+      if (typeof pubClient.on === "function") {
+        pubClient.on("error", (err) => {
+          console.error("[Signaling] Redis pubClient error:", err?.message || "unknown error");
+        });
+        pubClient.on("end", () => {
+          if (!closingIo) {
+            redisState.failed = true;
+          }
+        });
+        pubClient.on("ready", () => {
+          redisState.failed = false;
+        });
+      }
+
+      if (typeof subClient.on === "function") {
+        subClient.on("error", (err) => {
+          console.error("[Signaling] Redis subClient error:", err?.message || "unknown error");
+        });
+        subClient.on("end", () => {
+          if (!closingIo) {
+            redisState.failed = true;
+          }
+        });
+        subClient.on("ready", () => {
+          redisState.failed = false;
+        });
+      }
+
+      adapterSubPromises = trackSubscriberSubscriptions(subClient);
+      io.adapter(createRedisAdapter(pubClient, subClient));
+      redisState.enabled = true;
+    } catch (err) {
+      Promise.allSettled([
+        closeRedisClientSafely(subClient),
+        closeRedisClientSafely(pubClient),
+      ]).catch(() => {});
+      if (redisMandatory) {
+        throw new Error(
+          `Startup aborted: Failed to initialize Redis signaling adapter (${err?.message || "error"}).`
+        );
+      }
+      console.error(
+        "[Signaling] Redis adapter initialization failed in non-mandatory mode:",
+        err?.message || "unknown error"
+      );
+    }
+  }
+
+  const boundedWaitCapMs = Math.min(
+    Math.max(Number(redisReadyTimeoutMs) || MAX_SIGNALING_REDIS_WAIT_MS, 1),
+    MAX_SIGNALING_REDIS_WAIT_MS
+  );
+
+  async function ensureRedisAdapterReady(overrideTimeoutMs = boundedWaitCapMs) {
+    if (!redisState.enabled) {
+      return !redisState.mandatory;
+    }
+    if (
+      closingIo ||
+      redisState.failed ||
+      pubClient?.status === "end" ||
+      subClient?.status === "end"
+    ) {
+      return false;
+    }
+
+    const waitMs = Math.min(
+      Math.max(Number(overrideTimeoutMs) || boundedWaitCapMs, 1),
+      MAX_SIGNALING_REDIS_WAIT_MS
+    );
+    const deadlineMs = Date.now() + waitMs;
+
+    let timer = null;
+    try {
+      const readinessPromise = Promise.all([
+        waitForRedisClientReady(pubClient, deadlineMs),
+        waitForRedisClientReady(subClient, deadlineMs),
+        Promise.all(adapterSubPromises),
+      ]);
+      const timeoutPromise = new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error("Redis signaling adapter readiness timeout."));
+        }, waitMs);
+        if (typeof timer.unref === "function") {
+          timer.unref();
+        }
+      });
+
+      await Promise.race([readinessPromise, timeoutPromise]);
+      return (
+        !closingIo &&
+        !redisState.failed &&
+        pubClient?.status !== "end" &&
+        subClient?.status !== "end"
+      );
+    } catch {
+      return false;
+    } finally {
+      if (timer) {
+        clearTimeout(timer);
+      }
+    }
+  }
+
+  const origClose = io.close.bind(io);
+  io.close = function closeWithRedis(cb) {
+    closingIo = true;
+    return origClose((closeErr) => {
+      Promise.allSettled([
+        closeRedisClientSafely(subClient),
+        closeRedisClientSafely(pubClient),
+      ]).finally(() => {
+        if (typeof cb === "function") {
+          cb(closeErr);
+        }
+      });
+    });
+  };
+  io.redisState = redisState;
+  io.ensureRedisAdapterReady = ensureRedisAdapterReady;
+
   const nsp = io.of("/video-signaling");
   signalingNamespaceRef = nsp;
+  ensureSignalingReadyRef = ensureRedisAdapterReady;
   const allowUserJoinEvent = createKeyedJoinLimiter(USER_JOIN_RATE_LIMIT);
+
+  nsp.on("internal:supersede_socket", async (payload, cb) => {
+    try {
+      const found = await supersedeLocalSocket(nsp, payload?.socketId, payload || {});
+      if (typeof cb === "function") {
+        cb({ found });
+      }
+    } catch {
+      if (typeof cb === "function") {
+        cb({ found: false });
+      }
+    }
+  });
 
   nsp.use(async (socket, next) => {
     try {
@@ -156,6 +525,15 @@ function attachVideoSignaling(httpServer, { jwtSecret, isOriginAllowed } = {}) {
           });
         }
 
+        const redisReady = await ensureRedisAdapterReady();
+        if (!redisReady && redisState.mandatory) {
+          return reply({
+            ok: false,
+            code: "SIGNALING_UNAVAILABLE",
+            message: "Video signaling service is temporarily unavailable. Please try again shortly.",
+          });
+        }
+
         const appointmentId = Number(payload?.appointmentId);
         if (!Number.isInteger(appointmentId) || appointmentId <= 0) {
           return reply({ ok: false, message: "Invalid appointment ID." });
@@ -196,13 +574,57 @@ function attachVideoSignaling(httpServer, { jwtSecret, isOriginAllowed } = {}) {
             existing.data.user?.id === socket.data.user.id ||
             existing.data.user?.role === socket.data.user.role
           ) {
-            existing.emit("consultation:superseded", {
+            const supersedePayload = {
+              socketId: existing.id,
+              roomKey,
               appointmentId,
               message: "Session opened in another window or refreshed.",
-            });
-            existing.data.activeAppointmentId = null;
-            existing.leave(roomKey);
-            existing.disconnect(true);
+            };
+
+            const handledLocally = await supersedeLocalSocket(nsp, existing.id, supersedePayload);
+            if (!handledLocally) {
+              let handledByOwner = false;
+              if (typeof nsp.serverSideEmitWithAck === "function") {
+                let ackTimer = null;
+                try {
+                  const responses = await Promise.race([
+                    nsp.serverSideEmitWithAck("internal:supersede_socket", supersedePayload),
+                    new Promise((_, reject) => {
+                      ackTimer = setTimeout(
+                        () => reject(new Error("Remote supersede acknowledgment timeout")),
+                        2000
+                      );
+                      if (typeof ackTimer.unref === "function") {
+                        ackTimer.unref();
+                      }
+                    }),
+                  ]);
+                  handledByOwner = Array.isArray(responses)
+                    ? responses.some((res) => res?.found === true)
+                    : false;
+                } catch {
+                  handledByOwner = false;
+                } finally {
+                  if (ackTimer) clearTimeout(ackTimer);
+                }
+              }
+
+              if (!handledByOwner) {
+                nsp.to(existing.id).emit("consultation:superseded", {
+                  appointmentId,
+                  message: supersedePayload.message,
+                });
+                if (existing.data) {
+                  existing.data.activeAppointmentId = null;
+                }
+                if (typeof existing.leave === "function") {
+                  existing.leave(roomKey);
+                }
+                if (typeof existing.disconnect === "function") {
+                  existing.disconnect(true);
+                }
+              }
+            }
           } else {
             peerPresent = true;
             peerRole = existing.data.user?.role || null;
@@ -349,10 +771,23 @@ async function emitConsultationEnded(appointmentId, reason = "completed") {
     appointmentId: Number(appointmentId),
     reason,
   });
-  const sockets = await signalingNamespaceRef.in(roomKey).fetchSockets().catch(() => []);
-  for (const s of sockets) {
-    s.data.activeAppointmentId = null;
-    s.leave(roomKey);
+  const ready =
+    typeof ensureSignalingReadyRef === "function"
+      ? await ensureSignalingReadyRef(1500)
+      : true;
+  if (ready) {
+    const sockets = await signalingNamespaceRef.in(roomKey).fetchSockets().catch(() => []);
+    for (const s of sockets) {
+      if (s.data) {
+        s.data.activeAppointmentId = null;
+      }
+      if (typeof s.leave === "function") {
+        s.leave(roomKey);
+      }
+    }
+  }
+  if (typeof signalingNamespaceRef.in(roomKey).socketsLeave === "function") {
+    signalingNamespaceRef.in(roomKey).socketsLeave(roomKey);
   }
 }
 
@@ -361,4 +796,6 @@ module.exports = {
   emitDoctorReady,
   emitPatientWaiting,
   emitConsultationEnded,
+  parseRedisUrl,
+  isRedisSignalingRequired,
 };

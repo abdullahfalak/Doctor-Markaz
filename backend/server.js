@@ -95,7 +95,29 @@ if (app.locals) {
   app.locals.isShuttingDown = false;
 }
 
-if (process.env.DISABLE_SERVER_LISTEN !== "true" && !isVercelRuntime()) {
+if (process.env.DISABLE_SERVER_LISTEN !== "true" && isVercelRuntime()) {
+  const httpServer = http.createServer(app);
+  const io = attachVideoSignaling(httpServer, {
+    isOriginAllowed: app.isOriginAllowed,
+  });
+
+  const shutdownHandler = createGracefulShutdown({
+    httpServer,
+    io,
+    pool: db.getPool(),
+    appInstance: app,
+  });
+
+  process.once("SIGTERM", () => shutdownHandler("SIGTERM"));
+  process.once("SIGINT", () => shutdownHandler("SIGINT"));
+
+  httpServer.app = app;
+  httpServer.pool = db.getPool();
+  httpServer.io = io;
+  httpServer.attachVideoSignaling = attachVideoSignaling;
+  httpServer.createGracefulShutdown = createGracefulShutdown;
+  module.exports = httpServer;
+} else if (process.env.DISABLE_SERVER_LISTEN !== "true") {
   const httpServer = http.createServer(app);
   const io = attachVideoSignaling(httpServer, {
     isOriginAllowed: app.isOriginAllowed,
@@ -119,12 +141,20 @@ if (process.env.DISABLE_SERVER_LISTEN !== "true" && !isVercelRuntime()) {
   httpServer.listen(PORT, "0.0.0.0", () => {
     console.log(`Doctor Markaz Backend + WebRTC Signaling running on port ${PORT}`);
   });
-}
 
-// Export the Express application directly as a callable handler for Vercel while
-// preserving `{ app, pool }` destructuring for tests and internal scripts.
-app.app = app;
-app.pool = db.getPool();
-app.attachVideoSignaling = attachVideoSignaling;
-app.createGracefulShutdown = createGracefulShutdown;
-module.exports = app;
+  app.app = app;
+  app.pool = db.getPool();
+  app.httpServer = httpServer;
+  app.io = io;
+  app.attachVideoSignaling = attachVideoSignaling;
+  app.createGracefulShutdown = createGracefulShutdown;
+  module.exports = app;
+} else {
+  // Export the Express application directly as a callable handler for tests while
+  // preserving `{ app, pool }` destructuring for tests and internal scripts.
+  app.app = app;
+  app.pool = db.getPool();
+  app.attachVideoSignaling = attachVideoSignaling;
+  app.createGracefulShutdown = createGracefulShutdown;
+  module.exports = app;
+}
