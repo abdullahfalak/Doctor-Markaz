@@ -811,6 +811,13 @@ test("Phase 7C Backend APIs, Isolation, Private Records, Context & Prescriptions
     assert.equal(selfCtx.status, 200);
     assert.equal(selfCtx.data.subject_patient.scope, "self");
     assert.equal(selfCtx.data.records_access_restricted, false);
+    assert.deepEqual(selfCtx.data.doctor_snapshot, {
+      doctor_name: "Dr.Tariq Approved",
+      doctor_pmdc: "PMDC-70101-P",
+      doctor_qualification: "MBBS, FCPS",
+      clinic_name: "Hayatabad Care",
+      clinic_address: "Phase 4 Hayatabad, Peshawar",
+    });
     assert.equal(selfCtx.data.records.length, 1);
     assert.equal(selfCtx.data.records[0].id, selfPdfRecordId);
     assert.equal(selfCtx.data.records[0].storage_key, undefined);
@@ -836,6 +843,13 @@ test("Phase 7C Backend APIs, Isolation, Private Records, Context & Prescriptions
     assert.equal(restrictedCtx.status, 200);
     assert.equal(restrictedCtx.data.records_access_restricted, true);
     assert.equal(restrictedCtx.data.records.length, 0);
+    assert.deepEqual(restrictedCtx.data.doctor_snapshot, {
+      doctor_name: "Dr.Tariq Approved",
+      doctor_pmdc: "PMDC-70101-P",
+      doctor_qualification: "MBBS, FCPS",
+      clinic_name: "Hayatabad Care",
+      clinic_address: "Phase 4 Hayatabad, Peshawar",
+    });
 
     // Include inactive query shows deactivated family member
     const withInactive = await apiJson(baseUrl, "/api/patient/family-members?include_inactive=true", {

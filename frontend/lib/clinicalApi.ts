@@ -196,6 +196,13 @@ export type DoctorAppointmentMedicalContext = {
     token_number: string | null;
     family_member_id: number | null;
   };
+  doctor_snapshot?: {
+    doctor_name: string | null;
+    doctor_pmdc: string | null;
+    doctor_qualification: string | null;
+    clinic_name: string | null;
+    clinic_address: string | null;
+  };
   subject_patient: SubjectPatientSummary;
   records_access_restricted: boolean;
   records: MedicalRecord[];

@@ -10,6 +10,7 @@ import {
   getPatientPrescriptionVersions,
   type PrescriptionVersion,
 } from "@/lib/clinicalApi";
+import { downloadPrescriptionPdf } from "@/lib/prescriptionPdf";
 
 export default function PrintablePrescriptionPage() {
   const params = useParams();
@@ -156,14 +157,26 @@ export default function PrintablePrescriptionPage() {
           )}
         </div>
 
-        <button
-          type="button"
-          onClick={() => window.print()}
-          disabled={loading || Boolean(error) || !activeVersion}
-          className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#0F766E] hover:bg-[#115E59] px-5 py-2.5 text-xs sm:text-sm font-bold text-white shadow-sm cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed min-h-[42px]"
-        >
-          Print / Save as PDF
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <button
+            type="button"
+            onClick={() => activeVersion && downloadPrescriptionPdf(activeVersion)}
+            disabled={loading || Boolean(error) || !activeVersion}
+            data-testid="download-prescription-pdf-btn"
+            className="inline-flex items-center justify-center gap-2 rounded-xl border border-[#0F766E] bg-white hover:bg-teal-50 px-4 py-2.5 text-xs sm:text-sm font-bold text-[#0F766E] shadow-2xs cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed min-h-[42px]"
+          >
+            Download PDF
+          </button>
+          <button
+            type="button"
+            onClick={() => window.print()}
+            disabled={loading || Boolean(error) || !activeVersion}
+            data-testid="print-prescription-btn"
+            className="inline-flex items-center justify-center gap-2 rounded-xl bg-[#0F766E] hover:bg-[#115E59] px-5 py-2.5 text-xs sm:text-sm font-bold text-white shadow-sm cursor-pointer disabled:opacity-40 disabled:cursor-not-allowed min-h-[42px]"
+          >
+            Print / Save as PDF
+          </button>
+        </div>
       </div>
 
       {/* Loading / Error States */}

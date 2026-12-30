@@ -21,11 +21,14 @@ export function PatientPrescriptionsSection({
   onUnauthorized: (reason?: string) => void;
 }) {
   const [prescriptions, setPrescriptions] = useState<Prescription[]>([]);
+  const [totalPrescriptions, setTotalPrescriptions] = useState(0);
   const [loading, setLoading] = useState(true);
+  const [loadingMore, setLoadingMore] = useState(false);
   const [error, setError] = useState("");
   const [scopeFilter, setScopeFilter] = useState("all");
 
-  // History inspection state
+  // Expanded detail & history inspection state
+  const [expandedDetailIds, setExpandedDetailIds] = useState<Record<number, boolean>>({});
   const [selectedRxId, setSelectedRxId] = useState<number | null>(null);
   const [versions, setVersions] = useState<PrescriptionVersion[]>([]);
   const [versionsLoading, setVersionsLoading] = useState(false);
@@ -40,45 +43,59 @@ export function PatientPrescriptionsSection({
     };
   }, []);
 
-  const loadPrescriptions = useCallback(async () => {
-    listAbortRef.current?.abort();
-    const controller = new AbortController();
-    listAbortRef.current = controller;
+  const loadPrescriptions = useCallback(
+    async (offset = 0, append = false) => {
+      listAbortRef.current?.abort();
+      const controller = new AbortController();
+      listAbortRef.current = controller;
 
-    setLoading(true);
-    setError("");
-    const filters: {
-      familyMemberScope: "all" | "self" | "member";
-      familyMemberId?: number;
-      signal?: AbortSignal;
-    } = {
-      familyMemberScope:
-        scopeFilter === "self"
-          ? "self"
-          : scopeFilter.startsWith("member:")
-            ? "member"
-            : "all",
-      signal: controller.signal,
-    };
-    if (scopeFilter.startsWith("member:")) {
-      filters.familyMemberId = Number(scopeFilter.replace("member:", ""));
-    }
+      if (append) {
+        setLoadingMore(true);
+      } else {
+        setLoading(true);
+      }
+      setError("");
+      const filters: {
+        familyMemberScope: "all" | "self" | "member";
+        familyMemberId?: number;
+        limit?: number;
+        offset?: number;
+        signal?: AbortSignal;
+      } = {
+        familyMemberScope:
+          scopeFilter === "self"
+            ? "self"
+            : scopeFilter.startsWith("member:")
+              ? "member"
+              : "all",
+        limit: 25,
+        offset,
+        signal: controller.signal,
+      };
+      if (scopeFilter.startsWith("member:")) {
+        filters.familyMemberId = Number(scopeFilter.replace("member:", ""));
+      }
 
-    const res = await listPatientPrescriptions(filters);
-    if (controller.signal.aborted || (!res.ok && res.aborted)) {
-      return;
-    }
-    setLoading(false);
-    if (!res.ok) {
-      if (res.unauthorized) {
-        onUnauthorized(res.message);
+      const res = await listPatientPrescriptions(filters);
+      if (controller.signal.aborted || (!res.ok && res.aborted)) {
         return;
       }
-      setError(res.message);
-      return;
-    }
-    setPrescriptions(res.data.prescriptions || []);
-  }, [scopeFilter, onUnauthorized]);
+      setLoading(false);
+      setLoadingMore(false);
+      if (!res.ok) {
+        if (res.unauthorized) {
+          onUnauthorized(res.message);
+          return;
+        }
+        setError(res.message);
+        return;
+      }
+      const fetched = res.data.prescriptions || [];
+      setTotalPrescriptions(Number(res.data.total ?? fetched.length) || 0);
+      setPrescriptions((prev) => (append ? [...prev, ...fetched] : fetched));
+    },
+    [scopeFilter, onUnauthorized]
+  );
 
   useEffect(() => {
     void Promise.resolve().then(() => loadPrescriptions());
@@ -243,6 +260,19 @@ export function PatientPrescriptionsSection({
                   <div className="flex flex-wrap items-center gap-2 shrink-0">
                     <button
                       type="button"
+                      onClick={() =>
+                        setExpandedDetailIds((prev) => ({
+                          ...prev,
+                          [rx.id]: !prev[rx.id],
+                        }))
+                      }
+                      aria-expanded={Boolean(expandedDetailIds[rx.id])}
+                      className="rounded-xl border border-slate-300 bg-white hover:bg-slate-50 px-3.5 py-2 text-xs font-bold text-slate-800 cursor-pointer min-h-[40px]"
+                    >
+                      {expandedDetailIds[rx.id] ? "Hide Details" : "View Details"}
+                    </button>
+                    <button
+                      type="button"
                       onClick={() => void handleOpenHistory(rx.id)}
                       className="rounded-xl border border-slate-300 bg-white hover:bg-slate-50 px-4 py-2 text-xs font-bold text-slate-800 cursor-pointer min-h-[40px]"
                     >
@@ -252,7 +282,7 @@ export function PatientPrescriptionsSection({
                       href={`/prescriptions/${rx.id}`}
                       className="inline-flex items-center justify-center rounded-xl bg-[#0F766E] hover:bg-[#115E59] px-4 py-2 text-xs font-bold text-white shadow-2xs transition min-h-[40px]"
                     >
-                      Print / View
+                      PDF / Print
                     </Link>
                   </div>
                 </div>
@@ -270,20 +300,96 @@ export function PatientPrescriptionsSection({
                       >
                         <p className="font-bold text-slate-900">
                           {item.medicine_name} ({item.dosage})
+                          {item.route ? (
+                            <span className="ml-1.5 text-[10px] font-semibold text-slate-500 capitalize">
+                              [{item.route}]
+                            </span>
+                          ) : null}
                         </p>
                         <p className="text-[11px] text-slate-600">
                           {item.frequency} • {item.duration}
                           {item.timing_instruction ? ` • ${item.timing_instruction}` : ""}
                         </p>
+                        {item.notes && (
+                          <p className="text-[11px] text-slate-500 mt-0.5">{item.notes}</p>
+                        )}
                       </div>
                     ))}
                   </div>
                 </div>
 
+                {expandedDetailIds[rx.id] && (
+                  <div className="rounded-xl border border-slate-200 bg-slate-50/50 p-4 space-y-2 text-xs">
+                    <p className="font-bold text-slate-800">
+                      Prescribing Doctor: {rx.doctor_name_snapshot}
+                      {rx.doctor_qualification_snapshot
+                        ? ` (${rx.doctor_qualification_snapshot})`
+                        : ""}
+                      {rx.doctor_pmdc_snapshot ? ` • PMDC: ${rx.doctor_pmdc_snapshot}` : ""}
+                    </p>
+                    {rx.clinic_address_snapshot && (
+                      <p className="text-slate-600">Clinic Address: {rx.clinic_address_snapshot}</p>
+                    )}
+                    {rx.chief_complaint && (
+                      <p className="text-slate-700">
+                        <strong className="text-slate-900">Chief Complaint: </strong>
+                        {rx.chief_complaint}
+                      </p>
+                    )}
+                    {rx.diagnosis && (
+                      <p className="text-slate-700">
+                        <strong className="text-slate-900">Diagnosis: </strong>
+                        {rx.diagnosis}
+                      </p>
+                    )}
+                    {Object.entries(rx.vitals_json || {}).some(
+                      ([, val]) => val !== null && val !== undefined && String(val).trim() !== ""
+                    ) && (
+                      <div className="flex flex-wrap gap-1.5 pt-0.5">
+                        {Object.entries(rx.vitals_json || {})
+                          .filter(
+                            ([, val]) =>
+                              val !== null && val !== undefined && String(val).trim() !== ""
+                          )
+                          .map(([k, val]) => (
+                            <span
+                              key={`${rx.id}-v-${k}`}
+                              className="rounded-md border border-slate-200 bg-white px-2 py-0.5 text-[11px] font-semibold text-slate-700"
+                            >
+                              {k}: {String(val)}
+                            </span>
+                          ))}
+                      </div>
+                    )}
+                    {rx.clinical_notes && (
+                      <p className="text-slate-700 whitespace-pre-line">
+                        <strong className="text-slate-900">Clinical Notes: </strong>
+                        {rx.clinical_notes}
+                      </p>
+                    )}
+                    {rx.general_instructions && (
+                      <p className="text-slate-700 whitespace-pre-line">
+                        <strong className="text-slate-900">General Instructions: </strong>
+                        {rx.general_instructions}
+                      </p>
+                    )}
+                  </div>
+                )}
+
                 {rx.follow_up_date && (
-                  <p className="text-xs font-semibold text-[#0F766E]">
-                    Follow-up Date: {formatDate(rx.follow_up_date)} (PKT)
-                  </p>
+                  <div className="rounded-xl border border-teal-200 bg-teal-50/70 px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+                    <p className="font-semibold text-[#0F766E]">
+                      Recommended Follow-up Date: {formatDate(rx.follow_up_date)} (PKT)
+                    </p>
+                    {rx.status !== "voided" && (
+                      <Link
+                        href={`/doctor/${rx.doctor_id}/book?date=${rx.follow_up_date}`}
+                        className="inline-flex items-center justify-center rounded-lg border border-[#0F766E] bg-white hover:bg-teal-50 px-3 py-1.5 text-xs font-bold text-[#0F766E] transition"
+                      >
+                        Book Follow-up Appointment →
+                      </Link>
+                    )}
+                  </div>
                 )}
 
                 {isExpanded && (
@@ -303,6 +409,20 @@ export function PatientPrescriptionsSection({
               </article>
             );
           })}
+          {prescriptions.length < totalPrescriptions && (
+            <div className="pt-2 text-center">
+              <button
+                type="button"
+                disabled={loadingMore}
+                onClick={() => void loadPrescriptions(prescriptions.length, true)}
+                className="rounded-xl border border-slate-300 bg-white hover:bg-slate-50 px-5 py-2.5 text-xs font-bold text-slate-800 cursor-pointer disabled:opacity-50 min-h-[42px]"
+              >
+                {loadingMore
+                  ? "Loading More Prescriptions..."
+                  : `Load More Prescriptions (${prescriptions.length} of ${totalPrescriptions})`}
+              </button>
+            </div>
+          )}
         </div>
       )}
     </section>

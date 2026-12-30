@@ -140,6 +140,7 @@ function DoctorClinicalDrawerContent({
 
   const [formError, setFormError] = useState("");
   const [formSuccess, setFormSuccess] = useState("");
+  const [previewMode, setPreviewMode] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [confirmingAmendment, setConfirmingAmendment] = useState(false);
   const [isVoidModalOpen, setIsVoidModalOpen] = useState(false);
@@ -177,6 +178,7 @@ function DoctorClinicalDrawerContent({
     setItems([{ ...EMPTY_ITEM }]);
     setFormError("");
     setFormSuccess("");
+    setPreviewMode(false);
     setConfirmingAmendment(false);
     setIsVoidModalOpen(false);
     setVoidReason("");
@@ -519,6 +521,7 @@ function DoctorClinicalDrawerContent({
         }
         setExistingRx(res.data.prescription);
         populateComposerFromRx(res.data.prescription);
+        setPreviewMode(false);
         setConfirmingAmendment(false);
         setFormSuccess(
           `Prescription amended successfully (Version #${res.data.prescription.version_number || "new"} created; earlier versions preserved).`
@@ -540,6 +543,7 @@ function DoctorClinicalDrawerContent({
         }
         setExistingRx(res.data.prescription);
         populateComposerFromRx(res.data.prescription);
+        setPreviewMode(false);
         setFormSuccess("Prescription issued successfully (Version #1 saved).");
         void loadVersionsForRx(res.data.prescription.id);
         onPrescriptionSaved?.();
@@ -547,6 +551,17 @@ function DoctorClinicalDrawerContent({
     } finally {
       setSubmitting(false);
     }
+  };
+
+  const handleOpenDraftPreview = () => {
+    setFormError("");
+    setFormSuccess("");
+    const built = validateAndBuildPayload();
+    if (!built.ok) {
+      setFormError(built.message);
+      return;
+    }
+    setPreviewMode(true);
   };
 
   const handleConfirmVoid = async () => {
@@ -644,7 +659,10 @@ function DoctorClinicalDrawerContent({
         <div className="border-b border-slate-200 px-4 sm:px-6 bg-slate-50 flex items-center gap-2 overflow-x-auto no-scrollbar">
           <button
             type="button"
-            onClick={() => setActiveTab("history")}
+            onClick={() => {
+              setPreviewMode(false);
+              setActiveTab("history");
+            }}
             className={`py-3 px-3 text-xs sm:text-sm font-bold border-b-2 whitespace-nowrap cursor-pointer ${
               activeTab === "history"
                 ? "border-[#0F766E] text-[#0F766E]"
@@ -655,7 +673,10 @@ function DoctorClinicalDrawerContent({
           </button>
           <button
             type="button"
-            onClick={() => setActiveTab("prescription")}
+            onClick={() => {
+              setPreviewMode(false);
+              setActiveTab("prescription");
+            }}
             className={`py-3 px-3 text-xs sm:text-sm font-bold border-b-2 whitespace-nowrap cursor-pointer ${
               activeTab === "prescription"
                 ? "border-[#0F766E] text-[#0F766E]"
@@ -668,6 +689,7 @@ function DoctorClinicalDrawerContent({
             <button
               type="button"
               onClick={() => {
+                setPreviewMode(false);
                 setActiveTab("versions");
                 void loadVersionsForRx(existingRx.id);
               }}
@@ -891,6 +913,239 @@ function DoctorClinicalDrawerContent({
               ) : rxLoadError ? (
                 <div className="rounded-2xl border border-rose-200 bg-rose-50 p-4 text-xs font-semibold text-rose-800">
                   {rxLoadError}
+                </div>
+              ) : previewMode && !isVoided ? (
+                <div
+                  data-testid="doctor-prescription-draft-preview"
+                  className="rounded-2xl border-2 border-[#0F766E]/40 bg-white p-5 sm:p-7 space-y-5 shadow-xs"
+                >
+                  <div className="rounded-xl border border-teal-200 bg-teal-50/70 px-4 py-2.5 text-xs font-semibold text-[#0F766E] flex flex-wrap items-center justify-between gap-2">
+                    <span>
+                      Prescription Preview — Review all clinical fields and medicines before saving.
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setPreviewMode(false)}
+                      className="rounded-lg border border-teal-300 bg-white px-3 py-1 text-xs font-bold text-[#0F766E] cursor-pointer"
+                    >
+                      Back to Edit
+                    </button>
+                  </div>
+
+                  <header className="border-b-2 border-slate-900 pb-4 flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
+                    <div>
+                      <p className="text-[10px] font-bold uppercase tracking-widest text-[#0F766E]">
+                        Doctor Markaz • Peshawar Digital Prescription
+                      </p>
+                      <h3 className="text-xl font-black text-slate-900 mt-1">
+                        {existingRx?.doctor_name_snapshot ||
+                          medicalContext?.doctor_snapshot?.doctor_name ||
+                          "Verified Doctor"}
+                      </h3>
+                      {(existingRx?.doctor_qualification_snapshot ||
+                        medicalContext?.doctor_snapshot?.doctor_qualification) && (
+                        <p className="text-xs font-semibold text-slate-700">
+                          {existingRx?.doctor_qualification_snapshot ||
+                            medicalContext?.doctor_snapshot?.doctor_qualification}
+                        </p>
+                      )}
+                      {(existingRx?.doctor_pmdc_snapshot ||
+                        medicalContext?.doctor_snapshot?.doctor_pmdc) && (
+                        <p className="text-xs font-bold text-slate-800 mt-0.5">
+                          PMDC Reg. No:{" "}
+                          {existingRx?.doctor_pmdc_snapshot ||
+                            medicalContext?.doctor_snapshot?.doctor_pmdc}
+                        </p>
+                      )}
+                    </div>
+                    <div className="sm:text-right text-xs text-slate-700 space-y-0.5">
+                      {(existingRx?.clinic_name_snapshot ||
+                        medicalContext?.doctor_snapshot?.clinic_name) && (
+                        <p className="font-extrabold text-slate-900">
+                          {existingRx?.clinic_name_snapshot ||
+                            medicalContext?.doctor_snapshot?.clinic_name}
+                        </p>
+                      )}
+                      {(existingRx?.clinic_address_snapshot ||
+                        medicalContext?.doctor_snapshot?.clinic_address) && (
+                        <p className="max-w-xs sm:ml-auto">
+                          {existingRx?.clinic_address_snapshot ||
+                            medicalContext?.doctor_snapshot?.clinic_address}
+                        </p>
+                      )}
+                      <p className="font-semibold pt-1">
+                        Appointment #{target.appointmentId} •{" "}
+                        {existingRx ? "Draft Amendment" : "Draft Prescription"}
+                      </p>
+                    </div>
+                  </header>
+
+                  <div className="grid grid-cols-2 sm:grid-cols-3 gap-3 py-2 border-b border-slate-200 text-xs">
+                    <div>
+                      <span className="text-[10px] font-bold uppercase text-slate-500 block">
+                        Patient
+                      </span>
+                      <span className="font-extrabold text-slate-900">
+                        {subject?.full_name || target.patientName}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] font-bold uppercase text-slate-500 block">
+                        Age / Gender
+                      </span>
+                      <span className="font-bold text-slate-800 capitalize">
+                        {subject?.age_years !== null && subject?.age_years !== undefined
+                          ? `${subject.age_years} yrs`
+                          : "N/A"}{" "}
+                        • {subject?.gender || "N/A"}
+                      </span>
+                    </div>
+                    <div>
+                      <span className="text-[10px] font-bold uppercase text-slate-500 block">
+                        Profile Scope
+                      </span>
+                      <span className="font-bold text-slate-800">
+                        {subject ? formatRelationshipLabel(subject.relationship) : "Patient"}
+                      </span>
+                    </div>
+                  </div>
+
+                  <div className="space-y-2 text-xs sm:text-sm">
+                    {chiefComplaint.trim() && (
+                      <p>
+                        <strong className="text-slate-900">Chief Complaint: </strong>
+                        <span className="text-slate-800">{chiefComplaint.trim()}</span>
+                      </p>
+                    )}
+                    {diagnosis.trim() && (
+                      <p>
+                        <strong className="text-slate-900">Diagnosis: </strong>
+                        <span className="font-bold text-slate-900">{diagnosis.trim()}</span>
+                      </p>
+                    )}
+                    {Object.entries(vitals).some(([, v]) => String(v || "").trim() !== "") && (
+                      <div className="flex flex-wrap gap-1.5 pt-1 text-xs">
+                        <strong className="text-slate-900 mr-1">Vitals:</strong>
+                        {VITAL_FIELDS.filter((vf) => String(vitals[vf.key] || "").trim() !== "").map(
+                          (vf) => (
+                            <span
+                              key={vf.key}
+                              className="rounded-md border border-slate-300 px-2 py-0.5 font-semibold text-slate-800"
+                            >
+                              {vf.label}: {vitals[vf.key]}
+                            </span>
+                          )
+                        )}
+                      </div>
+                    )}
+                    {clinicalNotes.trim() && (
+                      <p className="whitespace-pre-line text-slate-800">
+                        <strong className="text-slate-900">Clinical Notes: </strong>
+                        {clinicalNotes.trim()}
+                      </p>
+                    )}
+                  </div>
+
+                  <div className="overflow-x-auto">
+                    <table className="w-full border-collapse text-left text-xs">
+                      <thead>
+                        <tr className="border-y-2 border-slate-900 bg-slate-50 text-[11px] uppercase tracking-wider text-slate-700">
+                          <th className="py-2 px-2">#</th>
+                          <th className="py-2 px-2">Medicine &amp; Route</th>
+                          <th className="py-2 px-2">Dosage</th>
+                          <th className="py-2 px-2">Frequency</th>
+                          <th className="py-2 px-2">Duration</th>
+                          <th className="py-2 px-2">Instructions / Notes</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-200">
+                        {items.map((row, idx) => (
+                          <tr key={`preview-med-${idx}`}>
+                            <td className="py-2.5 px-2 font-bold align-top">{idx + 1}</td>
+                            <td className="py-2.5 px-2 align-top">
+                              <p className="font-bold text-slate-900">{row.medicine_name.trim()}</p>
+                              {row.route.trim() && (
+                                <p className="text-[11px] text-slate-500 capitalize">
+                                  Route: {row.route.trim()}
+                                </p>
+                              )}
+                            </td>
+                            <td className="py-2.5 px-2 font-semibold align-top">
+                              {row.dosage.trim()}
+                            </td>
+                            <td className="py-2.5 px-2 font-semibold align-top">
+                              {row.frequency.trim()}
+                            </td>
+                            <td className="py-2.5 px-2 font-semibold align-top">
+                              {row.duration.trim()}
+                            </td>
+                            <td className="py-2.5 px-2 text-slate-700 align-top">
+                              {[row.timing_instruction.trim(), row.notes.trim()]
+                                .filter(Boolean)
+                                .join(" — ") || "—"}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {generalInstructions.trim() && (
+                    <div className="text-xs sm:text-sm">
+                      <strong className="text-slate-900 block mb-0.5">
+                        General Patient Instructions:
+                      </strong>
+                      <p className="text-slate-800 whitespace-pre-line">
+                        {generalInstructions.trim()}
+                      </p>
+                    </div>
+                  )}
+
+                  <p className="text-xs font-semibold text-slate-700 pt-2 border-t border-dashed border-slate-300">
+                    <strong>Follow-up Recommendation: </strong>
+                    {followUpDate ? `${formatDate(followUpDate)} (PKT)` : "As needed"}
+                  </p>
+
+                  {formError && (
+                    <div
+                      role="alert"
+                      className="rounded-xl border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-800"
+                    >
+                      {formError}
+                    </div>
+                  )}
+
+                  <div className="flex flex-wrap items-center justify-end gap-2.5 pt-2">
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={() => setPreviewMode(false)}
+                      className="rounded-xl border border-slate-300 bg-white hover:bg-slate-50 px-4 py-2.5 text-xs font-bold text-slate-700 cursor-pointer min-h-[44px]"
+                    >
+                      Back to Edit
+                    </button>
+                    <button
+                      type="button"
+                      disabled={submitting}
+                      onClick={(e) => {
+                        if (existingRx && !confirmingAmendment) {
+                          setConfirmingAmendment(true);
+                          setPreviewMode(false);
+                          return;
+                        }
+                        void handleSavePrescription(e as unknown as FormEvent);
+                      }}
+                      className="rounded-xl bg-[#0F766E] hover:bg-[#115E59] px-5 py-2.5 text-xs sm:text-sm font-bold text-white shadow-sm cursor-pointer disabled:opacity-50 min-h-[44px]"
+                    >
+                      {submitting
+                        ? "Saving..."
+                        : existingRx
+                          ? confirmingAmendment
+                            ? "Confirm & Save New Version"
+                            : "Proceed to Amendment Confirmation"
+                          : "Confirm & Issue Prescription"}
+                    </button>
+                  </div>
                 </div>
               ) : (
                 <form
@@ -1404,6 +1659,16 @@ function DoctorClinicalDrawerContent({
                           className="rounded-xl border border-rose-300 bg-rose-50 hover:bg-rose-100 px-4 py-2.5 text-xs font-bold text-rose-800 cursor-pointer disabled:opacity-50 min-h-[44px]"
                         >
                           Void Prescription
+                        </button>
+                      )}
+                      {!isVoidModalOpen && (
+                        <button
+                          type="button"
+                          disabled={submitting || voiding}
+                          onClick={handleOpenDraftPreview}
+                          className="rounded-xl border border-teal-300 bg-teal-50 hover:bg-teal-100 px-4 py-2.5 text-xs font-bold text-[#0F766E] cursor-pointer disabled:opacity-50 min-h-[44px]"
+                        >
+                          Preview Prescription
                         </button>
                       )}
                       {confirmingAmendment && (

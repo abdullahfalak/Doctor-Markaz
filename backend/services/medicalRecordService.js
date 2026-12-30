@@ -372,30 +372,38 @@ async function getDoctorAppointmentMedicalContext({
 
   const subjectPatient = isFamilyMember
     ? {
-        scope: "family_member",
-        patient_id: appt.patient_id,
-        family_member_id: appt.family_member_id,
-        full_name: appt.family_member_name,
-        relationship: appt.family_member_relationship,
-        age_years: computeAgeYearsPkt(subjectDob, todayPkt),
-        gender: appt.family_member_gender,
-        blood_group: canViewHistoricalRecords ? appt.family_member_blood_group : null,
-        allergies_summary: canViewHistoricalRecords ? appt.family_member_allergies_summary : null,
-        chronic_conditions_summary: canViewHistoricalRecords
-          ? appt.family_member_chronic_conditions_summary
-          : null,
-        can_view_records: canViewHistoricalRecords,
-      }
+      scope: "family_member",
+      patient_id: appt.patient_id,
+      family_member_id: appt.family_member_id,
+      full_name: appt.family_member_name,
+      relationship: appt.family_member_relationship,
+      age_years: computeAgeYearsPkt(subjectDob, todayPkt),
+      gender: appt.family_member_gender,
+      blood_group: canViewHistoricalRecords ? appt.family_member_blood_group : null,
+      allergies_summary: canViewHistoricalRecords ? appt.family_member_allergies_summary : null,
+      chronic_conditions_summary: canViewHistoricalRecords
+        ? appt.family_member_chronic_conditions_summary
+        : null,
+      can_view_records: canViewHistoricalRecords,
+    }
     : {
-        scope: "self",
-        patient_id: appt.patient_id,
-        family_member_id: null,
-        full_name: appt.patient_self_name,
-        relationship: "self",
-        age_years: computeAgeYearsPkt(subjectDob, todayPkt),
-        gender: appt.patient_self_gender,
-        can_view_records: true,
-      };
+      scope: "self",
+      patient_id: appt.patient_id,
+      family_member_id: null,
+      full_name: appt.patient_self_name,
+      relationship: "self",
+      age_years: computeAgeYearsPkt(subjectDob, todayPkt),
+      gender: appt.patient_self_gender,
+      can_view_records: true,
+    };
+
+  const doctorSnapshot = {
+    doctor_name: appt.doctor_name || null,
+    doctor_pmdc: appt.doctor_pmdc || null,
+    doctor_qualification: appt.doctor_qualification || null,
+    clinic_name: appt.clinic_name || null,
+    clinic_address: appt.clinic_address || null,
+  };
 
   // Current consultation prescription is authored by this same doctor for this appointment only.
   const currentPrescription = await prescriptionModel.findByAppointmentIdForDoctor({
@@ -427,6 +435,7 @@ async function getDoctorAppointmentMedicalContext({
         token_number: appt.token_number,
         family_member_id: appt.family_member_id,
       },
+      doctor_snapshot: doctorSnapshot,
       subject_patient: subjectPatient,
       records_access_restricted: true,
       records: [],
@@ -473,6 +482,7 @@ async function getDoctorAppointmentMedicalContext({
       token_number: appt.token_number,
       family_member_id: appt.family_member_id,
     },
+    doctor_snapshot: doctorSnapshot,
     subject_patient: subjectPatient,
     records_access_restricted: false,
     records: recordsResult.records,
