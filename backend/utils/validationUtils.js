@@ -1079,6 +1079,12 @@ function validatePrescriptionItemsArray(items) {
       clean[key] = trimmed;
     }
 
+    const strengthRes = normalizeOptionalBoundedText(
+      item.strength,
+      `Strength on item #${i + 1}`,
+      80
+    );
+    if (!strengthRes.ok) return strengthRes;
     const routeRes = normalizeOptionalBoundedText(item.route, `Route on item #${i + 1}`, 40);
     if (!routeRes.ok) return routeRes;
     const timingRes = normalizeOptionalBoundedText(
@@ -1093,6 +1099,7 @@ function validatePrescriptionItemsArray(items) {
     normalizedItems.push({
       sortOrder: i + 1,
       medicineName: clean.medicine_name,
+      strength: strengthRes.provided ? strengthRes.value : null,
       dosage: clean.dosage,
       frequency: clean.frequency,
       duration: clean.duration,
@@ -1155,6 +1162,61 @@ function validatePrescriptionInput(body, { isPatch = false } = {}) {
     clinical.followUpDate = cal.value;
   } else if (!isPatch) {
     clinical.followUpDate = null;
+  }
+
+  if (!isPatch || payload.prescribed_tests !== undefined) {
+    if (payload.prescribed_tests === undefined || payload.prescribed_tests === null) {
+      clinical.prescribedTests = [];
+    } else if (!Array.isArray(payload.prescribed_tests) || payload.prescribed_tests.length > 20) {
+      return {
+        ok: false,
+        message: "Prescribed laboratory tests must be an array of at most 20 tests.",
+      };
+    } else {
+      const normalizedTests = [];
+      for (let i = 0; i < payload.prescribed_tests.length; i += 1) {
+        const rawEntry = payload.prescribed_tests[i];
+        if (typeof rawEntry === "string") {
+          const cleanName = rawEntry.trim();
+          if (!cleanName || cleanName.length > 160) {
+            return {
+              ok: false,
+              message: `Prescribed test #${i + 1} must be 1 to 160 characters.`,
+            };
+          }
+          normalizedTests.push({ test_name: cleanName, sample_type: null, notes: null });
+        } else if (rawEntry && typeof rawEntry === "object" && !Array.isArray(rawEntry)) {
+          const cleanName =
+            typeof rawEntry.test_name === "string" ? rawEntry.test_name.trim() : "";
+          if (!cleanName || cleanName.length > 160) {
+            return {
+              ok: false,
+              message: `Prescribed test #${i + 1} requires a valid test_name (1-160 chars).`,
+            };
+          }
+          const sampleRes = normalizeOptionalBoundedText(
+            rawEntry.sample_type,
+            `Sample type on test #${i + 1}`,
+            60
+          );
+          if (!sampleRes.ok) return sampleRes;
+          const testNotesRes = normalizeOptionalBoundedText(
+            rawEntry.notes,
+            `Notes on test #${i + 1}`,
+            300
+          );
+          if (!testNotesRes.ok) return testNotesRes;
+          normalizedTests.push({
+            test_name: cleanName,
+            sample_type: sampleRes.provided ? sampleRes.value : null,
+            notes: testNotesRes.provided ? testNotesRes.value : null,
+          });
+        } else {
+          return { ok: false, message: `Prescribed test #${i + 1} is invalid.` };
+        }
+      }
+      clinical.prescribedTests = normalizedTests;
+    }
   }
 
   let items;

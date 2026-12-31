@@ -15,6 +15,7 @@ import {
 } from "@/lib/api";
 import { AdminVerificationSection } from "@/components/AdminVerificationSection";
 import AdminPaymentsSection from "@/components/AdminPaymentsSection";
+import { AdminMarketplaceSection } from "@/components/AdminMarketplaceSection";
 import { AccessibleNotificationRegion } from "@/components/AccessibleNotification";
 import { ConfirmDialog } from "@/components/ConfirmDialog";
 import { useAccessibleNotifications } from "@/lib/notifications";
@@ -1469,6 +1470,15 @@ export default function AdminDashboard() {
 
         {/* Payment Monitoring & Cash Reconciliation */}
         <AdminPaymentsSection
+          onUnauthorized={() => {
+            localStorage.removeItem("doctorMarkazToken");
+            localStorage.removeItem("doctorMarkazUser");
+            router.push("/login");
+          }}
+        />
+
+        {/* Pharmacy, Laboratory & Delivery Rider Marketplace Operations */}
+        <AdminMarketplaceSection
           onUnauthorized={() => {
             localStorage.removeItem("doctorMarkazToken");
             localStorage.removeItem("doctorMarkazUser");

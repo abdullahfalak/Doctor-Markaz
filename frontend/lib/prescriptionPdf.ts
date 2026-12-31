@@ -239,10 +239,11 @@ function buildPrescriptionLines(version: PrescriptionVersion): PdfLineSpec[] {
     pushWrapped(lines, "No medicine items recorded.", { font: "F1", size: 10 });
   } else {
     medItems.forEach((item, idx) => {
+      const strengthPart = item.strength ? ` (${item.strength})` : "";
       const routePart = item.route ? ` [Route: ${item.route}]` : "";
       pushWrapped(
         lines,
-        `${idx + 1}. ${item.medicine_name}${routePart} - ${item.dosage}`,
+        `${idx + 1}. ${item.medicine_name}${strengthPart}${routePart} - ${item.dosage}`,
         { font: "F2", size: 10, gapBefore: idx === 0 ? 0 : 4 }
       );
       pushWrapped(
@@ -258,6 +259,33 @@ function buildPrescriptionLines(version: PrescriptionVersion): PdfLineSpec[] {
           x: MARGIN_LEFT + 14,
         });
       }
+    });
+  }
+
+  const prescribedTests = Array.isArray(version.prescribed_tests)
+    ? version.prescribed_tests
+    : [];
+  if (prescribedTests.length > 0) {
+    pushWrapped(lines, `PRESCRIBED LABORATORY TESTS (${prescribedTests.length})`, {
+      font: "F2",
+      size: 11,
+      gapBefore: 8,
+      gapAfter: 4,
+    });
+    prescribedTests.forEach((testEntry, idx) => {
+      const testName =
+        typeof testEntry === "string" ? testEntry : testEntry?.test_name || "Laboratory Test";
+      const samplePart =
+        typeof testEntry === "object" && testEntry?.sample_type
+          ? ` (${testEntry.sample_type})`
+          : "";
+      const notesPart =
+        typeof testEntry === "object" && testEntry?.notes ? ` - ${testEntry.notes}` : "";
+      pushWrapped(lines, `${idx + 1}. ${testName}${samplePart}${notesPart}`, {
+        font: "F1",
+        size: 9,
+        x: MARGIN_LEFT + 10,
+      });
     });
   }
 

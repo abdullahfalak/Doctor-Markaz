@@ -23,6 +23,7 @@ const notificationRoutes = require("./routes/notificationRoutes");
 const paymentRoutes = require("./routes/paymentRoutes");
 const adminRoutes = require("./routes/adminRoutes");
 const uploadRoutes = require("./routes/uploadRoutes");
+const marketplaceRoutes = require("./routes/marketplaceRoutes");
 
 const app = express();
 app.disable("x-powered-by");
@@ -169,6 +170,7 @@ app.use(notificationRoutes);
 app.use(paymentRoutes);
 app.use(adminRoutes);
 app.use(uploadRoutes);
+app.use(marketplaceRoutes);
 
 app.use(notFoundHandler);
 app.use(errorHandler);

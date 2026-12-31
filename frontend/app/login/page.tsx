@@ -120,6 +120,12 @@ function LoginForm() {
         router.push("/admin-dashboard");
       } else if (data.user.role === "doctor") {
         router.push("/doctor-dashboard");
+      } else if (data.user.role === "pharmacy") {
+        router.push("/pharmacy-dashboard");
+      } else if (data.user.role === "laboratory") {
+        router.push("/laboratory-dashboard");
+      } else if (data.user.role === "rider") {
+        router.push("/rider-dashboard");
       } else {
         router.push(sanitizeInternalRedirect(redirect, "/dashboard"));
       }
@@ -154,9 +160,9 @@ function LoginForm() {
             </div>
           </Link>
 
-          <h2 className="mt-6 text-2xl sm:text-3xl font-extrabold text-[#1E293B] tracking-tight">
+          <h1 className="mt-6 text-2xl sm:text-3xl font-extrabold text-[#1E293B] tracking-tight">
             Welcome Back
-          </h2>
+          </h1>
           <p className="mt-1.5 text-xs sm:text-sm text-slate-500 max-w-xs mx-auto">
             Sign in to access your appointments, live queue tokens, and verified medical records.
           </p>
@@ -188,7 +194,10 @@ function LoginForm() {
             
             {/* Phone Field */}
             <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">
+              <label
+                htmlFor="login-phone"
+                className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-2"
+              >
                 Phone Number
               </label>
               <div className="relative">
@@ -196,8 +205,11 @@ function LoginForm() {
                   <IconPhone className="w-4 h-4" />
                 </div>
                 <input
+                  id="login-phone"
+                  name="phone"
                   type="text"
                   inputMode="tel"
+                  autoComplete="tel"
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
                   placeholder="03XXXXXXXXX"
@@ -210,7 +222,10 @@ function LoginForm() {
             {/* Password Field */}
             <div>
               <div className="flex items-center justify-between mb-2">
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-500">
+                <label
+                  htmlFor="login-password"
+                  className="block text-xs font-bold uppercase tracking-wider text-slate-500"
+                >
                   Password
                 </label>
               </div>
@@ -219,7 +234,10 @@ function LoginForm() {
                   <IconLock className="w-4 h-4" />
                 </div>
                 <input
+                  id="login-password"
+                  name="password"
                   type={showPassword ? "text" : "password"}
+                  autoComplete="current-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Enter your password"

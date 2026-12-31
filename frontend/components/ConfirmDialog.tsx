@@ -1,6 +1,6 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { useModalAccessibility } from "@/lib/useModalAccessibility";
 
 export type ConfirmDialogVariant = "default" | "destructive" | "warning";
@@ -16,6 +16,7 @@ export type ConfirmDialogProps = {
   loading?: boolean;
   error?: string;
   initialFocus?: "cancel" | "confirm";
+  children?: ReactNode;
   onConfirm: () => void | Promise<void>;
   onCancel: () => void;
 };
@@ -31,6 +32,7 @@ export function ConfirmDialog({
   loading = false,
   error = "",
   initialFocus,
+  children,
   onConfirm,
   onCancel,
 }: ConfirmDialogProps) {
@@ -128,6 +130,8 @@ export function ConfirmDialog({
             {message}
           </p>
         </div>
+
+        {children && <div className="mt-3">{children}</div>}
 
         {error && (
           <div

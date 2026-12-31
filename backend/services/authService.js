@@ -254,6 +254,22 @@ async function loginUser(body) {
         "Your doctor account has been suspended. Please contact an administrator."
       );
     }
+  } else if (["pharmacy", "laboratory", "rider"].includes(user.role)) {
+    const tableByRole = {
+      pharmacy: "public.pharmacies",
+      laboratory: "public.laboratories",
+      rider: "public.delivery_riders",
+    };
+    const partnerRes = await defaultDb.query(
+      `SELECT verification_status FROM ${tableByRole[user.role]} WHERE user_id = $1 LIMIT 1`,
+      [user.id]
+    );
+    if (partnerRes.rows[0]?.verification_status === VERIFICATION_STATUSES.SUSPENDED) {
+      throw new AppError(
+        403,
+        `Your ${user.role} account has been suspended. Please contact an administrator.`
+      );
+    }
   }
 
   const token = signAuthToken(user);

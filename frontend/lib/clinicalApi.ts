@@ -91,6 +91,7 @@ export type PrescriptionItem = {
   id?: number;
   sort_order?: number;
   medicine_name: string;
+  strength?: string | null;
   dosage: string;
   frequency: string;
   duration: string;
@@ -98,6 +99,14 @@ export type PrescriptionItem = {
   timing_instruction?: string | null;
   notes?: string | null;
 };
+
+export type PrescribedLabTestItem =
+  | string
+  | {
+      test_name: string;
+      sample_type?: string | null;
+      notes?: string | null;
+    };
 
 export type PrescriptionVitals = Record<string, string | number>;
 
@@ -131,6 +140,7 @@ export type Prescription = {
   family_member_relationship?: string | null;
   version_number?: number;
   items: PrescriptionItem[];
+  prescribed_tests?: PrescribedLabTestItem[];
 };
 
 export type PrescriptionVersion = {
@@ -159,6 +169,7 @@ export type PrescriptionVersion = {
   general_instructions: string | null;
   follow_up_date: string | null;
   items: PrescriptionItem[];
+  prescribed_tests?: PrescribedLabTestItem[];
   amendment_reason: string | null;
   created_at: string;
 };
@@ -698,6 +709,7 @@ export type PrescriptionWritePayload = {
   follow_up_date?: string | null;
   amendment_reason?: string | null;
   items: PrescriptionItem[];
+  prescribed_tests?: PrescribedLabTestItem[];
 };
 
 export function createDoctorAppointmentPrescription(

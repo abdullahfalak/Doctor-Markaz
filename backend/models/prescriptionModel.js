@@ -26,6 +26,7 @@ const PRESCRIPTION_SELECT = `
   p.clinical_notes,
   p.general_instructions,
   TO_CHAR(p.follow_up_date, 'YYYY-MM-DD') AS follow_up_date,
+  COALESCE(to_jsonb(p)->'prescribed_tests_json', '[]'::jsonb) AS prescribed_tests,
   p.status,
   p.issued_at,
   p.created_at,
@@ -52,11 +53,29 @@ const PRESCRIPTION_VERSION_SELECT = `
   pv.clinical_notes,
   pv.general_instructions,
   TO_CHAR(pv.follow_up_date, 'YYYY-MM-DD') AS follow_up_date,
+  COALESCE(to_jsonb(pv)->'prescribed_tests_json', '[]'::jsonb) AS prescribed_tests,
   pv.status,
   pv.items_json,
   pv.amendment_reason,
   pv.created_at
 `;
+
+async function detectPhase8PrescriptionSchema(client) {
+  const res = await client.query(
+    `SELECT column_name
+     FROM information_schema.columns
+     WHERE table_schema = 'public'
+       AND (
+         (table_name = 'prescriptions' AND column_name = 'prescribed_tests_json')
+         OR (table_name = 'prescription_items' AND column_name = 'strength')
+       )`
+  );
+  const cols = new Set(res.rows.map((r) => r.column_name));
+  return {
+    hasPrescribedTests: cols.has("prescribed_tests_json"),
+    hasItemStrength: cols.has("strength"),
+  };
+}
 
 function serializeVersionItemsJson(items = []) {
   if (!Array.isArray(items)) {
@@ -69,6 +88,7 @@ function serializeVersionItemsJson(items = []) {
         ? item.sortOrder
         : idx + 1,
     medicine_name: item.medicine_name !== undefined ? item.medicine_name : item.medicineName,
+    strength: item.strength || null,
     dosage: item.dosage,
     frequency: item.frequency,
     duration: item.duration,
@@ -88,40 +108,75 @@ async function insertItemsVersion(client, prescriptionId, items = [], versionNum
     [prescriptionId]
   );
 
+  const { hasItemStrength } = await detectPhase8PrescriptionSchema(client);
   const inserted = [];
   for (let i = 0; i < items.length; i += 1) {
     const item = items[i];
-    const itemRes = await client.query(
-      `INSERT INTO public.prescription_items (
-         prescription_id,
-         sort_order,
-         medicine_name,
-         dosage,
-         frequency,
-         duration,
-         route,
-         timing_instruction,
-         notes,
-         version_number,
-         is_current
-       )
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, TRUE)
-       RETURNING id, prescription_id, sort_order, medicine_name, dosage,
-                 frequency, duration, route, timing_instruction, notes,
-                 version_number, is_current`,
-      [
-        prescriptionId,
-        Number.isInteger(item.sortOrder) && item.sortOrder >= 1 ? item.sortOrder : i + 1,
-        item.medicineName,
-        item.dosage,
-        item.frequency,
-        item.duration,
-        item.route || null,
-        item.timingInstruction || null,
-        item.notes || null,
-        versionNumber,
-      ]
-    );
+    const itemRes = hasItemStrength
+      ? await client.query(
+          `INSERT INTO public.prescription_items (
+             prescription_id,
+             sort_order,
+             medicine_name,
+             strength,
+             dosage,
+             frequency,
+             duration,
+             route,
+             timing_instruction,
+             notes,
+             version_number,
+             is_current
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, TRUE)
+           RETURNING id, prescription_id, sort_order, medicine_name, strength, dosage,
+                     frequency, duration, route, timing_instruction, notes,
+                     version_number, is_current`,
+          [
+            prescriptionId,
+            Number.isInteger(item.sortOrder) && item.sortOrder >= 1 ? item.sortOrder : i + 1,
+            item.medicineName,
+            item.strength || null,
+            item.dosage,
+            item.frequency,
+            item.duration,
+            item.route || null,
+            item.timingInstruction || null,
+            item.notes || null,
+            versionNumber,
+          ]
+        )
+      : await client.query(
+          `INSERT INTO public.prescription_items (
+             prescription_id,
+             sort_order,
+             medicine_name,
+             dosage,
+             frequency,
+             duration,
+             route,
+             timing_instruction,
+             notes,
+             version_number,
+             is_current
+           )
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, TRUE)
+           RETURNING id, prescription_id, sort_order, medicine_name, dosage,
+                     frequency, duration, route, timing_instruction, notes,
+                     version_number, is_current`,
+          [
+            prescriptionId,
+            Number.isInteger(item.sortOrder) && item.sortOrder >= 1 ? item.sortOrder : i + 1,
+            item.medicineName,
+            item.dosage,
+            item.frequency,
+            item.duration,
+            item.route || null,
+            item.timingInstruction || null,
+            item.notes || null,
+            versionNumber,
+          ]
+        );
     inserted.push(itemRes.rows[0]);
   }
   return inserted;
@@ -132,8 +187,9 @@ async function listItemsByPrescriptionIds(prescriptionIds, db = defaultDb) {
     return new Map();
   }
   const res = await db.query(
-    `SELECT id, prescription_id, sort_order, medicine_name, dosage,
-            frequency, duration, route, timing_instruction, notes
+    `SELECT id, prescription_id, sort_order, medicine_name,
+            to_jsonb(prescription_items)->>'strength' AS strength,
+            dosage, frequency, duration, route, timing_instruction, notes
      FROM public.prescription_items
      WHERE prescription_id = ANY($1::bigint[])
        AND is_current = TRUE
@@ -169,66 +225,135 @@ async function insertPrescriptionVersion(
       ? clinical.vitalsJson
       : {};
 
-  const res = await db.query(
-    `INSERT INTO public.prescription_versions (
-       prescription_id,
-       version_number,
-       change_type,
-       doctor_id,
-       doctor_name_snapshot,
-       doctor_pmdc_snapshot,
-       doctor_qualification_snapshot,
-       clinic_name_snapshot,
-       clinic_address_snapshot,
-       patient_name_snapshot,
-       patient_age_years,
-       patient_gender,
-       chief_complaint,
-       diagnosis,
-       vitals_json,
-       clinical_notes,
-       general_instructions,
-       follow_up_date,
-       status,
-       items_json,
-       amendment_reason
-     )
-     VALUES (
-       $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
-       $13, $14, $15::jsonb, $16, $17, $18::date, $19, $20::jsonb, $21
-     )
-     RETURNING
-       id, prescription_id, version_number, change_type, doctor_id,
-       doctor_name_snapshot, doctor_pmdc_snapshot, doctor_qualification_snapshot,
-       clinic_name_snapshot, clinic_address_snapshot,
-       patient_name_snapshot, patient_age_years, patient_gender,
-       chief_complaint, diagnosis, vitals_json, clinical_notes, general_instructions,
-       TO_CHAR(follow_up_date, 'YYYY-MM-DD') AS follow_up_date,
-       status, items_json, amendment_reason, created_at`,
-    [
-      prescriptionId,
-      versionNumber,
-      changeType,
-      doctorId,
-      snapshots.doctorName,
-      snapshots.doctorPmdc || null,
-      snapshots.doctorQualification || null,
-      snapshots.clinicName || null,
-      snapshots.clinicAddress || null,
-      snapshots.patientName,
-      snapshots.patientAgeYears !== undefined ? snapshots.patientAgeYears : null,
-      snapshots.patientGender || null,
-      clinical.chiefComplaint || null,
-      clinical.diagnosis || null,
-      JSON.stringify(vitalsPayload),
-      clinical.clinicalNotes || null,
-      clinical.generalInstructions || null,
-      clinical.followUpDate || null,
-      status,
-      serializeVersionItemsJson(items),
-      amendmentReason || null,
-    ]
+  const { hasPrescribedTests } = await detectPhase8PrescriptionSchema(db);
+  const prescribedTestsJson = JSON.stringify(
+    Array.isArray(clinical.prescribedTests) ? clinical.prescribedTests : []
   );
+
+  const res = hasPrescribedTests
+    ? await db.query(
+        `INSERT INTO public.prescription_versions (
+           prescription_id,
+           version_number,
+           change_type,
+           doctor_id,
+           doctor_name_snapshot,
+           doctor_pmdc_snapshot,
+           doctor_qualification_snapshot,
+           clinic_name_snapshot,
+           clinic_address_snapshot,
+           patient_name_snapshot,
+           patient_age_years,
+           patient_gender,
+           chief_complaint,
+           diagnosis,
+           vitals_json,
+           clinical_notes,
+           general_instructions,
+           follow_up_date,
+           prescribed_tests_json,
+           status,
+           items_json,
+           amendment_reason
+         )
+         VALUES (
+           $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+           $13, $14, $15::jsonb, $16, $17, $18::date, $19::jsonb, $20, $21::jsonb, $22
+         )
+         RETURNING
+           id, prescription_id, version_number, change_type, doctor_id,
+           doctor_name_snapshot, doctor_pmdc_snapshot, doctor_qualification_snapshot,
+           clinic_name_snapshot, clinic_address_snapshot,
+           patient_name_snapshot, patient_age_years, patient_gender,
+           chief_complaint, diagnosis, vitals_json, clinical_notes, general_instructions,
+           TO_CHAR(follow_up_date, 'YYYY-MM-DD') AS follow_up_date,
+           COALESCE(to_jsonb(prescription_versions)->'prescribed_tests_json', '[]'::jsonb) AS prescribed_tests,
+           status, items_json, amendment_reason, created_at`,
+        [
+          prescriptionId,
+          versionNumber,
+          changeType,
+          doctorId,
+          snapshots.doctorName,
+          snapshots.doctorPmdc || null,
+          snapshots.doctorQualification || null,
+          snapshots.clinicName || null,
+          snapshots.clinicAddress || null,
+          snapshots.patientName,
+          snapshots.patientAgeYears !== undefined ? snapshots.patientAgeYears : null,
+          snapshots.patientGender || null,
+          clinical.chiefComplaint || null,
+          clinical.diagnosis || null,
+          JSON.stringify(vitalsPayload),
+          clinical.clinicalNotes || null,
+          clinical.generalInstructions || null,
+          clinical.followUpDate || null,
+          prescribedTestsJson,
+          status,
+          serializeVersionItemsJson(items),
+          amendmentReason || null,
+        ]
+      )
+    : await db.query(
+        `INSERT INTO public.prescription_versions (
+           prescription_id,
+           version_number,
+           change_type,
+           doctor_id,
+           doctor_name_snapshot,
+           doctor_pmdc_snapshot,
+           doctor_qualification_snapshot,
+           clinic_name_snapshot,
+           clinic_address_snapshot,
+           patient_name_snapshot,
+           patient_age_years,
+           patient_gender,
+           chief_complaint,
+           diagnosis,
+           vitals_json,
+           clinical_notes,
+           general_instructions,
+           follow_up_date,
+           status,
+           items_json,
+           amendment_reason
+         )
+         VALUES (
+           $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+           $13, $14, $15::jsonb, $16, $17, $18::date, $19, $20::jsonb, $21
+         )
+         RETURNING
+           id, prescription_id, version_number, change_type, doctor_id,
+           doctor_name_snapshot, doctor_pmdc_snapshot, doctor_qualification_snapshot,
+           clinic_name_snapshot, clinic_address_snapshot,
+           patient_name_snapshot, patient_age_years, patient_gender,
+           chief_complaint, diagnosis, vitals_json, clinical_notes, general_instructions,
+           TO_CHAR(follow_up_date, 'YYYY-MM-DD') AS follow_up_date,
+           status, items_json, amendment_reason, created_at`,
+        [
+          prescriptionId,
+          versionNumber,
+          changeType,
+          doctorId,
+          snapshots.doctorName,
+          snapshots.doctorPmdc || null,
+          snapshots.doctorQualification || null,
+          snapshots.clinicName || null,
+          snapshots.clinicAddress || null,
+          snapshots.patientName,
+          snapshots.patientAgeYears !== undefined ? snapshots.patientAgeYears : null,
+          snapshots.patientGender || null,
+          clinical.chiefComplaint || null,
+          clinical.diagnosis || null,
+          JSON.stringify(vitalsPayload),
+          clinical.clinicalNotes || null,
+          clinical.generalInstructions || null,
+          clinical.followUpDate || null,
+          status,
+          serializeVersionItemsJson(items),
+          amendmentReason || null,
+        ]
+      );
   return res.rows[0];
 }
 
@@ -265,6 +390,7 @@ async function snapshotPrescriptionState(
         clinicalNotes: rxRow.clinical_notes,
         generalInstructions: rxRow.general_instructions,
         followUpDate: rxRow.follow_up_date,
+        prescribedTests: Array.isArray(rxRow.prescribed_tests) ? rxRow.prescribed_tests : [],
       },
       status: rxRow.status,
       items,
@@ -314,65 +440,131 @@ async function createWithItems(
 ) {
   return withTransaction(db, async (client) => {
     await assertFamilyMemberOwned(client, { patientId, familyMemberId });
-
-    const res = await client.query(
-      `INSERT INTO public.prescriptions (
-         appointment_id,
-         doctor_id,
-         patient_id,
-         family_member_id,
-         doctor_name_snapshot,
-         doctor_pmdc_snapshot,
-         doctor_qualification_snapshot,
-         clinic_name_snapshot,
-         clinic_address_snapshot,
-         patient_name_snapshot,
-         patient_age_years,
-         patient_gender,
-         chief_complaint,
-         diagnosis,
-         vitals_json,
-         clinical_notes,
-         general_instructions,
-         follow_up_date,
-         status,
-         issued_at
-       )
-       VALUES (
-         $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
-         $13, $14, $15::jsonb, $16, $17, $18::date, $19::varchar,
-         CASE WHEN $19::varchar IN ('issued', 'amended') THEN CURRENT_TIMESTAMP ELSE NULL END
-       )
-       RETURNING
-         id, appointment_id, doctor_id, patient_id, family_member_id,
-         doctor_name_snapshot, doctor_pmdc_snapshot, doctor_qualification_snapshot,
-         clinic_name_snapshot, clinic_address_snapshot,
-         patient_name_snapshot, patient_age_years, patient_gender,
-         chief_complaint, diagnosis, vitals_json, clinical_notes, general_instructions,
-         TO_CHAR(follow_up_date, 'YYYY-MM-DD') AS follow_up_date,
-         status, issued_at, created_at, updated_at`,
-      [
-        appointmentId,
-        doctorId,
-        patientId,
-        familyMemberId,
-        snapshots.doctorName,
-        snapshots.doctorPmdc || null,
-        snapshots.doctorQualification || null,
-        snapshots.clinicName || null,
-        snapshots.clinicAddress || null,
-        snapshots.patientName,
-        snapshots.patientAgeYears !== undefined ? snapshots.patientAgeYears : null,
-        snapshots.patientGender || null,
-        clinical.chiefComplaint || null,
-        clinical.diagnosis || null,
-        JSON.stringify(clinical.vitalsJson || {}),
-        clinical.clinicalNotes || null,
-        clinical.generalInstructions || null,
-        clinical.followUpDate || null,
-        status,
-      ]
+    const { hasPrescribedTests } = await detectPhase8PrescriptionSchema(client);
+    const prescribedTestsJson = JSON.stringify(
+      Array.isArray(clinical.prescribedTests) ? clinical.prescribedTests : []
     );
+
+    const res = hasPrescribedTests
+      ? await client.query(
+          `INSERT INTO public.prescriptions (
+             appointment_id,
+             doctor_id,
+             patient_id,
+             family_member_id,
+             doctor_name_snapshot,
+             doctor_pmdc_snapshot,
+             doctor_qualification_snapshot,
+             clinic_name_snapshot,
+             clinic_address_snapshot,
+             patient_name_snapshot,
+             patient_age_years,
+             patient_gender,
+             chief_complaint,
+             diagnosis,
+             vitals_json,
+             clinical_notes,
+             general_instructions,
+             follow_up_date,
+             prescribed_tests_json,
+             status,
+             issued_at
+           )
+           VALUES (
+             $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+             $13, $14, $15::jsonb, $16, $17, $18::date, $19::jsonb, $20::varchar,
+             CASE WHEN $20::varchar IN ('issued', 'amended') THEN CURRENT_TIMESTAMP ELSE NULL END
+           )
+           RETURNING
+             id, appointment_id, doctor_id, patient_id, family_member_id,
+             doctor_name_snapshot, doctor_pmdc_snapshot, doctor_qualification_snapshot,
+             clinic_name_snapshot, clinic_address_snapshot,
+             patient_name_snapshot, patient_age_years, patient_gender,
+             chief_complaint, diagnosis, vitals_json, clinical_notes, general_instructions,
+             TO_CHAR(follow_up_date, 'YYYY-MM-DD') AS follow_up_date,
+             COALESCE(to_jsonb(prescriptions)->'prescribed_tests_json', '[]'::jsonb) AS prescribed_tests,
+             status, issued_at, created_at, updated_at`,
+          [
+            appointmentId,
+            doctorId,
+            patientId,
+            familyMemberId,
+            snapshots.doctorName,
+            snapshots.doctorPmdc || null,
+            snapshots.doctorQualification || null,
+            snapshots.clinicName || null,
+            snapshots.clinicAddress || null,
+            snapshots.patientName,
+            snapshots.patientAgeYears !== undefined ? snapshots.patientAgeYears : null,
+            snapshots.patientGender || null,
+            clinical.chiefComplaint || null,
+            clinical.diagnosis || null,
+            JSON.stringify(clinical.vitalsJson || {}),
+            clinical.clinicalNotes || null,
+            clinical.generalInstructions || null,
+            clinical.followUpDate || null,
+            prescribedTestsJson,
+            status,
+          ]
+        )
+      : await client.query(
+          `INSERT INTO public.prescriptions (
+             appointment_id,
+             doctor_id,
+             patient_id,
+             family_member_id,
+             doctor_name_snapshot,
+             doctor_pmdc_snapshot,
+             doctor_qualification_snapshot,
+             clinic_name_snapshot,
+             clinic_address_snapshot,
+             patient_name_snapshot,
+             patient_age_years,
+             patient_gender,
+             chief_complaint,
+             diagnosis,
+             vitals_json,
+             clinical_notes,
+             general_instructions,
+             follow_up_date,
+             status,
+             issued_at
+           )
+           VALUES (
+             $1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12,
+             $13, $14, $15::jsonb, $16, $17, $18::date, $19::varchar,
+             CASE WHEN $19::varchar IN ('issued', 'amended') THEN CURRENT_TIMESTAMP ELSE NULL END
+           )
+           RETURNING
+             id, appointment_id, doctor_id, patient_id, family_member_id,
+             doctor_name_snapshot, doctor_pmdc_snapshot, doctor_qualification_snapshot,
+             clinic_name_snapshot, clinic_address_snapshot,
+             patient_name_snapshot, patient_age_years, patient_gender,
+             chief_complaint, diagnosis, vitals_json, clinical_notes, general_instructions,
+             TO_CHAR(follow_up_date, 'YYYY-MM-DD') AS follow_up_date,
+             status, issued_at, created_at, updated_at`,
+          [
+            appointmentId,
+            doctorId,
+            patientId,
+            familyMemberId,
+            snapshots.doctorName,
+            snapshots.doctorPmdc || null,
+            snapshots.doctorQualification || null,
+            snapshots.clinicName || null,
+            snapshots.clinicAddress || null,
+            snapshots.patientName,
+            snapshots.patientAgeYears !== undefined ? snapshots.patientAgeYears : null,
+            snapshots.patientGender || null,
+            clinical.chiefComplaint || null,
+            clinical.diagnosis || null,
+            JSON.stringify(clinical.vitalsJson || {}),
+            clinical.clinicalNotes || null,
+            clinical.generalInstructions || null,
+            clinical.followUpDate || null,
+            status,
+          ]
+        );
 
     const prescription = res.rows[0];
     const createdItems = await insertItemsVersion(client, prescription.id, items, 1);
@@ -433,6 +625,7 @@ async function amendWithItems(
          patient_name_snapshot, patient_age_years, patient_gender,
          chief_complaint, diagnosis, vitals_json, clinical_notes, general_instructions,
          TO_CHAR(follow_up_date, 'YYYY-MM-DD') AS follow_up_date,
+         COALESCE(to_jsonb(prescriptions)->'prescribed_tests_json', '[]'::jsonb) AS prescribed_tests,
          status, issued_at
        FROM public.prescriptions
        WHERE id = $1 AND doctor_id = $2
@@ -486,39 +679,79 @@ async function amendWithItems(
     }
 
     const updatedItems = await insertItemsVersion(client, currentRx.id, items, nextVersion);
-
-    const res = await client.query(
-      `UPDATE public.prescriptions
-       SET chief_complaint = $3,
-           diagnosis = $4,
-           vitals_json = $5::jsonb,
-           clinical_notes = $6,
-           general_instructions = $7,
-           follow_up_date = $8::date,
-           status = $9,
-           issued_at = COALESCE(issued_at, CURRENT_TIMESTAMP),
-           updated_at = CURRENT_TIMESTAMP
-       WHERE id = $1 AND doctor_id = $2
-       RETURNING
-         id, appointment_id, doctor_id, patient_id, family_member_id,
-         doctor_name_snapshot, doctor_pmdc_snapshot, doctor_qualification_snapshot,
-         clinic_name_snapshot, clinic_address_snapshot,
-         patient_name_snapshot, patient_age_years, patient_gender,
-         chief_complaint, diagnosis, vitals_json, clinical_notes, general_instructions,
-         TO_CHAR(follow_up_date, 'YYYY-MM-DD') AS follow_up_date,
-         status, issued_at, created_at, updated_at`,
-      [
-        prescriptionId,
-        doctorId,
-        clinical.chiefComplaint || null,
-        clinical.diagnosis || null,
-        JSON.stringify(clinical.vitalsJson || {}),
-        clinical.clinicalNotes || null,
-        clinical.generalInstructions || null,
-        clinical.followUpDate || null,
-        status,
-      ]
+    const { hasPrescribedTests } = await detectPhase8PrescriptionSchema(client);
+    const prescribedTestsJson = JSON.stringify(
+      Array.isArray(clinical.prescribedTests) ? clinical.prescribedTests : []
     );
+
+    const res = hasPrescribedTests
+      ? await client.query(
+          `UPDATE public.prescriptions
+           SET chief_complaint = $3,
+               diagnosis = $4,
+               vitals_json = $5::jsonb,
+               clinical_notes = $6,
+               general_instructions = $7,
+               follow_up_date = $8::date,
+               prescribed_tests_json = $9::jsonb,
+               status = $10,
+               issued_at = COALESCE(issued_at, CURRENT_TIMESTAMP),
+               updated_at = CURRENT_TIMESTAMP
+           WHERE id = $1 AND doctor_id = $2
+           RETURNING
+             id, appointment_id, doctor_id, patient_id, family_member_id,
+             doctor_name_snapshot, doctor_pmdc_snapshot, doctor_qualification_snapshot,
+             clinic_name_snapshot, clinic_address_snapshot,
+             patient_name_snapshot, patient_age_years, patient_gender,
+             chief_complaint, diagnosis, vitals_json, clinical_notes, general_instructions,
+             TO_CHAR(follow_up_date, 'YYYY-MM-DD') AS follow_up_date,
+             COALESCE(to_jsonb(prescriptions)->'prescribed_tests_json', '[]'::jsonb) AS prescribed_tests,
+             status, issued_at, created_at, updated_at`,
+          [
+            prescriptionId,
+            doctorId,
+            clinical.chiefComplaint || null,
+            clinical.diagnosis || null,
+            JSON.stringify(clinical.vitalsJson || {}),
+            clinical.clinicalNotes || null,
+            clinical.generalInstructions || null,
+            clinical.followUpDate || null,
+            prescribedTestsJson,
+            status,
+          ]
+        )
+      : await client.query(
+          `UPDATE public.prescriptions
+           SET chief_complaint = $3,
+               diagnosis = $4,
+               vitals_json = $5::jsonb,
+               clinical_notes = $6,
+               general_instructions = $7,
+               follow_up_date = $8::date,
+               status = $9,
+               issued_at = COALESCE(issued_at, CURRENT_TIMESTAMP),
+               updated_at = CURRENT_TIMESTAMP
+           WHERE id = $1 AND doctor_id = $2
+           RETURNING
+             id, appointment_id, doctor_id, patient_id, family_member_id,
+             doctor_name_snapshot, doctor_pmdc_snapshot, doctor_qualification_snapshot,
+             clinic_name_snapshot, clinic_address_snapshot,
+             patient_name_snapshot, patient_age_years, patient_gender,
+             chief_complaint, diagnosis, vitals_json, clinical_notes, general_instructions,
+             TO_CHAR(follow_up_date, 'YYYY-MM-DD') AS follow_up_date,
+             status, issued_at, created_at, updated_at`,
+          [
+            prescriptionId,
+            doctorId,
+            clinical.chiefComplaint || null,
+            clinical.diagnosis || null,
+            JSON.stringify(clinical.vitalsJson || {}),
+            clinical.clinicalNotes || null,
+            clinical.generalInstructions || null,
+            clinical.followUpDate || null,
+            status,
+          ]
+        );
 
     const updated = res.rows[0];
     await snapshotPrescriptionState(
@@ -570,6 +803,7 @@ async function voidByDoctor(
          patient_name_snapshot, patient_age_years, patient_gender,
          chief_complaint, diagnosis, vitals_json, clinical_notes, general_instructions,
          TO_CHAR(follow_up_date, 'YYYY-MM-DD') AS follow_up_date,
+         COALESCE(to_jsonb(prescriptions)->'prescribed_tests_json', '[]'::jsonb) AS prescribed_tests,
          status, issued_at
        FROM public.prescriptions
        WHERE id = $1 AND doctor_id = $2
@@ -586,8 +820,9 @@ async function voidByDoctor(
     }
 
     const existingItemsRes = await client.query(
-      `SELECT id, prescription_id, sort_order, medicine_name, dosage,
-              frequency, duration, route, timing_instruction, notes
+      `SELECT id, prescription_id, sort_order, medicine_name,
+              to_jsonb(prescription_items)->>'strength' AS strength,
+              dosage, frequency, duration, route, timing_instruction, notes
        FROM public.prescription_items
        WHERE prescription_id = $1 AND is_current = TRUE
        ORDER BY sort_order ASC, id ASC`,

@@ -17,6 +17,7 @@ import {
   voidDoctorPrescription,
   type DoctorAppointmentMedicalContext,
   type MedicalRecord,
+  type PrescribedLabTestItem,
   type Prescription,
   type PrescriptionItem,
   type PrescriptionVersion,
@@ -31,6 +32,7 @@ import { useModalAccessibility } from "@/lib/useModalAccessibility";
 
 type ComposerItemForm = {
   medicine_name: string;
+  strength: string;
   dosage: string;
   frequency: string;
   duration: string;
@@ -39,13 +41,26 @@ type ComposerItemForm = {
   notes: string;
 };
 
+type ComposerLabTestForm = {
+  test_name: string;
+  sample_type: string;
+  notes: string;
+};
+
 const EMPTY_ITEM: ComposerItemForm = {
   medicine_name: "",
+  strength: "",
   dosage: "",
   frequency: "",
   duration: "",
   route: "",
   timing_instruction: "",
+  notes: "",
+};
+
+const EMPTY_LAB_TEST: ComposerLabTestForm = {
+  test_name: "",
+  sample_type: "",
   notes: "",
 };
 
@@ -137,6 +152,7 @@ function DoctorClinicalDrawerContent({
   const [followUpDate, setFollowUpDate] = useState("");
   const [amendmentReason, setAmendmentReason] = useState("");
   const [items, setItems] = useState<ComposerItemForm[]>([{ ...EMPTY_ITEM }]);
+  const [prescribedTests, setPrescribedTests] = useState<ComposerLabTestForm[]>([]);
 
   const [formError, setFormError] = useState("");
   const [formSuccess, setFormSuccess] = useState("");
@@ -176,6 +192,7 @@ function DoctorClinicalDrawerContent({
     setFollowUpDate("");
     setAmendmentReason("");
     setItems([{ ...EMPTY_ITEM }]);
+    setPrescribedTests([]);
     setFormError("");
     setFormSuccess("");
     setPreviewMode(false);
@@ -245,6 +262,7 @@ function DoctorClinicalDrawerContent({
       setFollowUpDate("");
       setAmendmentReason("");
       setItems([{ ...EMPTY_ITEM }]);
+      setPrescribedTests([]);
       return;
     }
     setChiefComplaint(rx.chief_complaint || "");
@@ -264,6 +282,7 @@ function DoctorClinicalDrawerContent({
       rx.items && rx.items.length > 0
         ? rx.items.map((it) => ({
             medicine_name: it.medicine_name || "",
+            strength: it.strength || "",
             dosage: it.dosage || "",
             frequency: it.frequency || "",
             duration: it.duration || "",
@@ -272,6 +291,19 @@ function DoctorClinicalDrawerContent({
             notes: it.notes || "",
           }))
         : [{ ...EMPTY_ITEM }]
+    );
+    setPrescribedTests(
+      Array.isArray(rx.prescribed_tests)
+        ? rx.prescribed_tests.map((t) =>
+            typeof t === "string"
+              ? { test_name: t, sample_type: "", notes: "" }
+              : {
+                  test_name: t.test_name || "",
+                  sample_type: t.sample_type || "",
+                  notes: t.notes || "",
+                }
+          )
+        : []
     );
   }, []);
 
@@ -408,6 +440,28 @@ function DoctorClinicalDrawerContent({
     setConfirmingAmendment(false);
   };
 
+  const addPrescribedTestRow = () => {
+    if (prescribedTests.length >= 20) return;
+    setPrescribedTests((prev) => [...prev, { ...EMPTY_LAB_TEST }]);
+    setConfirmingAmendment(false);
+  };
+
+  const removePrescribedTestRow = (idx: number) => {
+    setPrescribedTests((prev) => prev.filter((_, i) => i !== idx));
+    setConfirmingAmendment(false);
+  };
+
+  const updatePrescribedTestField = (
+    idx: number,
+    field: keyof ComposerLabTestForm,
+    value: string
+  ) => {
+    setPrescribedTests((prev) =>
+      prev.map((row, i) => (i === idx ? { ...row, [field]: value } : row))
+    );
+    setConfirmingAmendment(false);
+  };
+
   const validateAndBuildPayload = ():
     | {
         ok: true;
@@ -420,6 +474,7 @@ function DoctorClinicalDrawerContent({
           follow_up_date: string | null;
           amendment_reason?: string | null;
           items: PrescriptionItem[];
+          prescribed_tests: PrescribedLabTestItem[];
         };
       }
     | { ok: false; message: string } => {
@@ -460,12 +515,30 @@ function DoctorClinicalDrawerContent({
       }
       normalizedItems.push({
         medicine_name: name,
+        strength: row.strength.trim() || null,
         dosage,
         frequency,
         duration,
         route: row.route.trim() || null,
         timing_instruction: row.timing_instruction.trim() || null,
         notes: row.notes.trim() || null,
+      });
+    }
+
+    const normalizedTests: PrescribedLabTestItem[] = [];
+    for (let i = 0; i < prescribedTests.length; i += 1) {
+      const testRow = prescribedTests[i];
+      const testName = testRow.test_name.trim();
+      if (!testName) {
+        return {
+          ok: false,
+          message: `Prescribed Lab Test #${i + 1}: test name is required or remove the empty row.`,
+        };
+      }
+      normalizedTests.push({
+        test_name: testName,
+        sample_type: testRow.sample_type.trim() || null,
+        notes: testRow.notes.trim() || null,
       });
     }
 
@@ -480,6 +553,7 @@ function DoctorClinicalDrawerContent({
         follow_up_date: followUpDate || null,
         ...(existingRx ? { amendment_reason: amendmentReason.trim() || null } : {}),
         items: normalizedItems,
+        prescribed_tests: normalizedTests,
       },
     };
   };
@@ -1063,7 +1137,10 @@ function DoctorClinicalDrawerContent({
                           <tr key={`preview-med-${idx}`}>
                             <td className="py-2.5 px-2 font-bold align-top">{idx + 1}</td>
                             <td className="py-2.5 px-2 align-top">
-                              <p className="font-bold text-slate-900">{row.medicine_name.trim()}</p>
+                              <p className="font-bold text-slate-900">
+                                {row.medicine_name.trim()}
+                                {row.strength.trim() ? ` (${row.strength.trim()})` : ""}
+                              </p>
                               {row.route.trim() && (
                                 <p className="text-[11px] text-slate-500 capitalize">
                                   Route: {row.route.trim()}
@@ -1089,6 +1166,23 @@ function DoctorClinicalDrawerContent({
                       </tbody>
                     </table>
                   </div>
+
+                  {prescribedTests.length > 0 && (
+                    <div className="rounded-xl border border-indigo-200 bg-indigo-50/50 p-3 text-xs space-y-1.5">
+                      <strong className="text-indigo-950 block">
+                        Prescribed Laboratory Tests ({prescribedTests.length}):
+                      </strong>
+                      <ul className="list-disc pl-4 space-y-1 text-slate-800">
+                        {prescribedTests.map((t, tIdx) => (
+                          <li key={`preview-test-${tIdx}`}>
+                            <span className="font-bold">{t.test_name.trim()}</span>
+                            {t.sample_type.trim() ? ` (${t.sample_type.trim()})` : ""}
+                            {t.notes.trim() ? ` — ${t.notes.trim()}` : ""}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
 
                   {generalInstructions.trim() && (
                     <div className="text-xs sm:text-sm">
@@ -1414,7 +1508,25 @@ function DoctorClinicalDrawerContent({
                             </div>
                           </div>
 
-                          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+                          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
+                            <div>
+                              <label
+                                htmlFor={`med-strength-${idx}`}
+                                className="block text-[11px] font-semibold text-slate-600 mb-1"
+                              >
+                                Strength (Optional)
+                              </label>
+                              <input
+                                id={`med-strength-${idx}`}
+                                type="text"
+                                disabled={isVoided}
+                                maxLength={80}
+                                value={row.strength}
+                                onChange={(e) => updateMedicineField(idx, "strength", e.target.value)}
+                                placeholder="e.g., 500mg"
+                                className="w-full rounded-xl border border-slate-300 bg-white px-3 py-2 text-xs text-slate-900 focus:border-[#0F766E] focus:outline-none disabled:bg-slate-100"
+                              />
+                            </div>
                             <div>
                               <label
                                 htmlFor={`med-route-${idx}`}
@@ -1475,6 +1587,123 @@ function DoctorClinicalDrawerContent({
                         </div>
                       ))}
                     </div>
+                  </div>
+
+                  {/* Prescribed Laboratory Tests */}
+                  <div className="space-y-3 rounded-2xl border border-indigo-200/80 bg-indigo-50/35 p-3.5 sm:p-4">
+                    <div className="flex items-center justify-between gap-2">
+                      <div>
+                        <p className="text-xs font-extrabold uppercase tracking-wider text-indigo-950">
+                          Prescribed Laboratory Tests ({prescribedTests.length})
+                        </p>
+                        <p className="text-[11px] text-slate-600">
+                          Displayed separately from medicines in patient prescriptions &amp; laboratory booking shortcuts.
+                        </p>
+                      </div>
+                      {!isVoided && (
+                        <button
+                          type="button"
+                          onClick={addPrescribedTestRow}
+                          disabled={prescribedTests.length >= 20}
+                          className="rounded-xl border border-indigo-200 bg-white hover:bg-indigo-50 px-3 py-1.5 text-xs font-bold text-indigo-800 cursor-pointer disabled:opacity-50"
+                        >
+                          + Add Lab Test
+                        </button>
+                      )}
+                    </div>
+
+                    {prescribedTests.length === 0 ? (
+                      <p className="text-xs text-slate-500">
+                        No laboratory tests added yet. Click &ldquo;+ Add Lab Test&rdquo; if diagnostics are required.
+                      </p>
+                    ) : (
+                      <div className="space-y-2.5">
+                        {prescribedTests.map((tRow, tIdx) => (
+                          <div
+                            key={`lab-test-row-${tIdx}`}
+                            className="rounded-xl border border-indigo-200/80 bg-white p-3 space-y-2"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="text-[11px] font-bold text-indigo-900">
+                                Lab Test #{tIdx + 1}
+                              </span>
+                              {!isVoided && (
+                                <button
+                                  type="button"
+                                  onClick={() => removePrescribedTestRow(tIdx)}
+                                  className="text-xs font-bold text-rose-600 hover:underline cursor-pointer"
+                                >
+                                  Remove
+                                </button>
+                              )}
+                            </div>
+                            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                              <div>
+                                <label
+                                  htmlFor={`rx-lab-name-${tIdx}`}
+                                  className="block text-[11px] font-bold text-slate-600 mb-1"
+                                >
+                                  Test Name *
+                                </label>
+                                <input
+                                  id={`rx-lab-name-${tIdx}`}
+                                  type="text"
+                                  required
+                                  disabled={isVoided}
+                                  maxLength={160}
+                                  value={tRow.test_name}
+                                  onChange={(e) =>
+                                    updatePrescribedTestField(tIdx, "test_name", e.target.value)
+                                  }
+                                  placeholder="e.g., Complete Blood Count (CBC)"
+                                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-[#0F766E] focus:outline-none disabled:bg-slate-100"
+                                />
+                              </div>
+                              <div>
+                                <label
+                                  htmlFor={`rx-lab-sample-${tIdx}`}
+                                  className="block text-[11px] font-semibold text-slate-600 mb-1"
+                                >
+                                  Sample Type (Optional)
+                                </label>
+                                <input
+                                  id={`rx-lab-sample-${tIdx}`}
+                                  type="text"
+                                  disabled={isVoided}
+                                  maxLength={60}
+                                  value={tRow.sample_type}
+                                  onChange={(e) =>
+                                    updatePrescribedTestField(tIdx, "sample_type", e.target.value)
+                                  }
+                                  placeholder="e.g., Blood / Urine"
+                                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-[#0F766E] focus:outline-none disabled:bg-slate-100"
+                                />
+                              </div>
+                              <div>
+                                <label
+                                  htmlFor={`rx-lab-notes-${tIdx}`}
+                                  className="block text-[11px] font-semibold text-slate-600 mb-1"
+                                >
+                                  Preparation / Notes (Optional)
+                                </label>
+                                <input
+                                  id={`rx-lab-notes-${tIdx}`}
+                                  type="text"
+                                  disabled={isVoided}
+                                  maxLength={300}
+                                  value={tRow.notes}
+                                  onChange={(e) =>
+                                    updatePrescribedTestField(tIdx, "notes", e.target.value)
+                                  }
+                                  placeholder="e.g., 10-hour fasting required"
+                                  className="w-full rounded-xl border border-slate-300 px-3 py-2 text-xs text-slate-900 focus:border-[#0F766E] focus:outline-none disabled:bg-slate-100"
+                                />
+                              </div>
+                            </div>
+                          </div>
+                        ))}
+                      </div>
+                    )}
                   </div>
 
                   {/* Instructions, Clinical Notes & Follow-up */}

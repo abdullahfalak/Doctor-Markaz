@@ -18,6 +18,7 @@ const {
   loadVideoAppointmentForActor,
   validateEligibleVideoAppointment,
 } = require("./videoService");
+const { attachDeliveryTrackingNamespace } = require("./deliveryTrackingService");
 
 let signalingNamespaceRef = null;
 let ensureSignalingReadyRef = null;
@@ -741,6 +742,11 @@ function attachVideoSignaling(
     socket.on("disconnect", (reason) => {
       leaveCurrentRoom(socket, reason || "disconnected");
     });
+  });
+
+  attachDeliveryTrackingNamespace(io, {
+    ensureRedisReady: ensureRedisAdapterReady,
+    redisState,
   });
 
   return io;

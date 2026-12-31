@@ -362,7 +362,10 @@ export default function PrintablePrescriptionPage() {
                     <tr key={`${item.medicine_name}-${idx}`}>
                       <td className="py-3 px-2.5 font-bold align-top">{idx + 1}</td>
                       <td className="py-3 px-2.5 align-top">
-                        <p className="font-bold text-slate-900">{item.medicine_name}</p>
+                        <p className="font-bold text-slate-900">
+                          {item.medicine_name}
+                          {item.strength ? ` (${item.strength})` : ""}
+                        </p>
                         {item.route && (
                           <p className="text-[11px] text-slate-500 capitalize">
                             Route: {item.route}
@@ -380,6 +383,32 @@ export default function PrintablePrescriptionPage() {
                 </tbody>
               </table>
             </div>
+
+            {Array.isArray(activeVersion.prescribed_tests) &&
+              activeVersion.prescribed_tests.length > 0 && (
+                <div className="mt-4 rounded-xl border border-indigo-200 bg-indigo-50/40 p-4 space-y-1.5 text-xs sm:text-sm">
+                  <h3 className="text-xs font-black uppercase tracking-wider text-indigo-950">
+                    Prescribed Laboratory Tests ({activeVersion.prescribed_tests.length})
+                  </h3>
+                  <ul className="list-disc pl-5 space-y-1 text-slate-800">
+                    {activeVersion.prescribed_tests.map((testEntry, tIdx) => {
+                      const testName =
+                        typeof testEntry === "string" ? testEntry : testEntry.test_name;
+                      const sampleType =
+                        typeof testEntry === "string" ? null : testEntry.sample_type;
+                      const notes =
+                        typeof testEntry === "string" ? null : testEntry.notes;
+                      return (
+                        <li key={`print-lab-${tIdx}`}>
+                          <strong>{testName}</strong>
+                          {sampleType ? ` (${sampleType})` : ""}
+                          {notes ? ` — ${notes}` : ""}
+                        </li>
+                      );
+                    })}
+                  </ul>
+                </div>
+              )}
           </section>
 
           {/* Instructions & Follow-up Footer */}

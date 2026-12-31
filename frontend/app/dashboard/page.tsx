@@ -27,6 +27,10 @@ import PatientPaymentsSection from "@/components/PatientPaymentsSection";
 import { PatientMedicalRecordsSection } from "@/components/PatientMedicalRecordsSection";
 import { PatientFamilyMembersSection } from "@/components/PatientFamilyMembersSection";
 import { PatientPrescriptionsSection } from "@/components/PatientPrescriptionsSection";
+import {
+  PatientMarketplaceSection,
+  type PatientMarketplaceTab,
+} from "@/components/PatientMarketplaceSection";
 import { listPatientFamilyMembers, type FamilyMember } from "@/lib/clinicalApi";
 import { useAccessibleNotifications } from "@/lib/notifications";
 import { createAdaptivePoller, type PollTickOutcome } from "@/lib/polling";
@@ -328,6 +332,7 @@ export default function DashboardPage() {
     | "prescriptions"
     | "payments"
     | "profile"
+    | PatientMarketplaceTab
   >("upcoming");
   const [paymentsRefreshKey, setPaymentsRefreshKey] = useState(0);
   const [familyMembers, setFamilyMembers] = useState<FamilyMember[]>([]);
@@ -1241,7 +1246,7 @@ export default function DashboardPage() {
                   : "border-transparent text-slate-500 hover:text-slate-800"
               }`}
             >
-              <span>Medical Records</span>
+              <span>Medical History</span>
             </button>
 
             <button
@@ -1268,7 +1273,79 @@ export default function DashboardPage() {
                   : "border-transparent text-slate-500 hover:text-slate-800"
               }`}
             >
-              <span>Prescriptions</span>
+              <span>My Prescriptions</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab("my-medicines")}
+              className={`pb-3.5 px-3 sm:px-4 text-xs sm:text-sm font-bold border-b-2 whitespace-nowrap transition flex items-center gap-2 cursor-pointer ${
+                activeTab === "my-medicines"
+                  ? "border-[#0F766E] text-[#0F766E]"
+                  : "border-transparent text-slate-500 hover:text-slate-800"
+              }`}
+            >
+              <span>My Medicines</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab("my-lab-tests")}
+              className={`pb-3.5 px-3 sm:px-4 text-xs sm:text-sm font-bold border-b-2 whitespace-nowrap transition flex items-center gap-2 cursor-pointer ${
+                activeTab === "my-lab-tests"
+                  ? "border-[#0F766E] text-[#0F766E]"
+                  : "border-transparent text-slate-500 hover:text-slate-800"
+              }`}
+            >
+              <span>My Laboratory Tests</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab("my-orders")}
+              className={`pb-3.5 px-3 sm:px-4 text-xs sm:text-sm font-bold border-b-2 whitespace-nowrap transition flex items-center gap-2 cursor-pointer ${
+                activeTab === "my-orders"
+                  ? "border-[#0F766E] text-[#0F766E]"
+                  : "border-transparent text-slate-500 hover:text-slate-800"
+              }`}
+            >
+              <span>My Orders</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab("sample-collection")}
+              className={`pb-3.5 px-3 sm:px-4 text-xs sm:text-sm font-bold border-b-2 whitespace-nowrap transition flex items-center gap-2 cursor-pointer ${
+                activeTab === "sample-collection"
+                  ? "border-[#0F766E] text-[#0F766E]"
+                  : "border-transparent text-slate-500 hover:text-slate-800"
+              }`}
+            >
+              <span>Home Sample Collection</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab("delivery-tracking")}
+              className={`pb-3.5 px-3 sm:px-4 text-xs sm:text-sm font-bold border-b-2 whitespace-nowrap transition flex items-center gap-2 cursor-pointer ${
+                activeTab === "delivery-tracking"
+                  ? "border-[#0F766E] text-[#0F766E]"
+                  : "border-transparent text-slate-500 hover:text-slate-800"
+              }`}
+            >
+              <span>Delivery Tracking</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => setActiveTab("lab-reports")}
+              className={`pb-3.5 px-3 sm:px-4 text-xs sm:text-sm font-bold border-b-2 whitespace-nowrap transition flex items-center gap-2 cursor-pointer ${
+                activeTab === "lab-reports"
+                  ? "border-[#0F766E] text-[#0F766E]"
+                  : "border-transparent text-slate-500 hover:text-slate-800"
+              }`}
+            >
+              <span>Laboratory Reports</span>
             </button>
 
             <button
@@ -1329,6 +1406,19 @@ export default function DashboardPage() {
         {activeTab === "prescriptions" && (
           <PatientPrescriptionsSection
             familyMembers={familyMembers}
+            onUnauthorized={handleProfileUnauthorized}
+          />
+        )}
+
+        {/* Unified Patient Marketplace & Tracking Sections */}
+        {(activeTab === "my-medicines" ||
+          activeTab === "my-lab-tests" ||
+          activeTab === "my-orders" ||
+          activeTab === "sample-collection" ||
+          activeTab === "delivery-tracking" ||
+          activeTab === "lab-reports") && (
+          <PatientMarketplaceSection
+            tab={activeTab}
             onUnauthorized={handleProfileUnauthorized}
           />
         )}

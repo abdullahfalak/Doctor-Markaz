@@ -147,7 +147,10 @@ export function PatientPrescriptionsSection({
             Prescriptions &amp; History
           </h2>
           <p className="text-xs sm:text-sm text-slate-500 mt-1">
-            View issued prescriptions from your consultations, inspect read-only version changes, and print or save official copies as PDF.
+            View issued prescriptions from your consultations, inspect read-only version changes, review prescribed medicines &amp; laboratory tests, and print or save official copies as PDF.
+          </p>
+          <p className="mt-1.5 inline-flex items-center gap-1.5 rounded-lg border border-teal-200 bg-teal-50 px-2.5 py-1 text-[11px] font-bold text-[#0F766E]">
+            Original Doctor Prescription Protected • Pharmacies &amp; Laboratories Cannot Modify Prescriptions
           </p>
         </div>
 
@@ -299,7 +302,8 @@ export function PatientPrescriptionsSection({
                         className="rounded-lg bg-white border border-slate-200/80 px-3 py-2"
                       >
                         <p className="font-bold text-slate-900">
-                          {item.medicine_name} ({item.dosage})
+                          {item.medicine_name}
+                          {item.strength ? ` • ${item.strength}` : ""} ({item.dosage})
                           {item.route ? (
                             <span className="ml-1.5 text-[10px] font-semibold text-slate-500 capitalize">
                               [{item.route}]
@@ -307,7 +311,7 @@ export function PatientPrescriptionsSection({
                           ) : null}
                         </p>
                         <p className="text-[11px] text-slate-600">
-                          {item.frequency} • {item.duration}
+                          Dosage/Strength: {item.strength || item.dosage} • Frequency: {item.frequency} • Duration: {item.duration}
                           {item.timing_instruction ? ` • ${item.timing_instruction}` : ""}
                         </p>
                         {item.notes && (
@@ -316,6 +320,56 @@ export function PatientPrescriptionsSection({
                       </div>
                     ))}
                   </div>
+                </div>
+
+                {/* Prescribed Laboratory Tests (Separated from Medicines) */}
+                <div className="rounded-xl border border-indigo-200/80 bg-indigo-50/40 p-3.5 space-y-2">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <p className="text-[11px] font-bold uppercase tracking-wider text-indigo-900">
+                      Prescribed Laboratory Tests ({Array.isArray(rx.prescribed_tests) ? rx.prescribed_tests.length : 0})
+                    </p>
+                    {rx.status !== "voided" && (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Link
+                          href={`/pharmacies?rxId=${rx.id}`}
+                          className="rounded-lg border border-teal-200 bg-white hover:bg-teal-50 px-2.5 py-1 text-[11px] font-bold text-[#0F766E] transition"
+                        >
+                          Order Medicines →
+                        </Link>
+                        <Link
+                          href={`/laboratories?rxId=${rx.id}`}
+                          className="rounded-lg border border-indigo-200 bg-white hover:bg-indigo-50 px-2.5 py-1 text-[11px] font-bold text-indigo-700 transition"
+                        >
+                          Book Lab Tests →
+                        </Link>
+                      </div>
+                    )}
+                  </div>
+                  {Array.isArray(rx.prescribed_tests) && rx.prescribed_tests.length > 0 ? (
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2 text-xs">
+                      {rx.prescribed_tests.map((testEntry, tIdx) => {
+                        const testName =
+                          typeof testEntry === "string" ? testEntry : testEntry.test_name;
+                        const testNotes =
+                          typeof testEntry === "string" ? null : testEntry.notes;
+                        return (
+                          <div
+                            key={`${rx.id}-lab-${tIdx}`}
+                            className="rounded-lg bg-white border border-indigo-200/80 px-3 py-2"
+                          >
+                            <p className="font-bold text-slate-900">{testName}</p>
+                            {testNotes && (
+                              <p className="text-[11px] text-slate-600 mt-0.5">{testNotes}</p>
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  ) : (
+                    <p className="text-xs text-slate-600">
+                      No separate structured laboratory tests recorded on this prescription. Refer to General Instructions below if your doctor noted diagnostic tests.
+                    </p>
+                  )}
                 </div>
 
                 {expandedDetailIds[rx.id] && (

@@ -21,6 +21,7 @@ function mapExistingItemsForAmendment(items = []) {
   return items.map((item, idx) => ({
     sortOrder: Number.isInteger(item.sort_order) ? item.sort_order : idx + 1,
     medicineName: item.medicine_name,
+    strength: item.strength || null,
     dosage: item.dosage,
     frequency: item.frequency,
     duration: item.duration,
@@ -240,6 +241,12 @@ async function amendPrescription({ userId, prescriptionId, body, clientIp }) {
       incomingClinical.followUpDate !== undefined
         ? incomingClinical.followUpDate
         : existing.follow_up_date,
+    prescribedTests:
+      incomingClinical.prescribedTests !== undefined
+        ? incomingClinical.prescribedTests
+        : Array.isArray(existing.prescribed_tests)
+          ? existing.prescribed_tests
+          : [],
   };
 
   const resolvedItems = validated.data.hasItems
@@ -335,6 +342,7 @@ function formatVersionDto(v) {
     clinical_notes: v.clinical_notes,
     general_instructions: v.general_instructions,
     follow_up_date: v.follow_up_date,
+    prescribed_tests: Array.isArray(v.prescribed_tests) ? v.prescribed_tests : [],
     items: Array.isArray(v.items_json) ? v.items_json : [],
     amendment_reason: v.amendment_reason || null,
     created_at: v.created_at,
@@ -368,6 +376,7 @@ function formatCurrentRxAsVersionDto(rx) {
     clinical_notes: rx.clinical_notes,
     general_instructions: rx.general_instructions,
     follow_up_date: rx.follow_up_date,
+    prescribed_tests: Array.isArray(rx.prescribed_tests) ? rx.prescribed_tests : [],
     items_json: Array.isArray(rx.items) ? rx.items : [],
     amendment_reason: null,
     created_at: rx.issued_at || rx.created_at,

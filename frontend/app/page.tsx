@@ -478,6 +478,18 @@ export default function HomePage() {
                 Find Doctors
               </Link>
               <Link
+                href="/pharmacies"
+                className="text-sm font-semibold text-slate-600 hover:text-[#0F766E] transition-colors"
+              >
+                Pharmacies
+              </Link>
+              <Link
+                href="/laboratories"
+                className="text-sm font-semibold text-slate-600 hover:text-[#0F766E] transition-colors"
+              >
+                Laboratories
+              </Link>
+              <Link
                 href="#how-it-works"
                 className="text-sm font-semibold text-slate-600 hover:text-[#0F766E] transition-colors"
               >
@@ -564,6 +576,22 @@ export default function HomePage() {
                 className="flex items-center justify-between rounded-xl px-4 py-3 text-sm font-semibold text-slate-700 hover:bg-teal-50 hover:text-[#0F766E] transition"
               >
                 <span>Find Doctors</span>
+                <span className="text-xs text-slate-400">→</span>
+              </Link>
+              <Link
+                href="/pharmacies"
+                onClick={() => setMobileMenuOpen(false)}
+                className="flex items-center justify-between rounded-xl px-4 py-3 text-sm font-semibold text-slate-700 hover:bg-teal-50 hover:text-[#0F766E] transition"
+              >
+                <span>Pharmacy Marketplace</span>
+                <span className="text-xs text-slate-400">→</span>
+              </Link>
+              <Link
+                href="/laboratories"
+                onClick={() => setMobileMenuOpen(false)}
+                className="flex items-center justify-between rounded-xl px-4 py-3 text-sm font-semibold text-slate-700 hover:bg-teal-50 hover:text-[#0F766E] transition"
+              >
+                <span>Laboratory Marketplace</span>
                 <span className="text-xs text-slate-400">→</span>
               </Link>
               <Link
@@ -1344,6 +1372,74 @@ export default function HomePage() {
               </div>
             </div>
 
+          </div>
+        </div>
+      </section>
+
+      {/* ======================================
+          Integrated Peshawar Healthcare Marketplace
+      ======================================= */}
+      <section className="py-14 bg-white border-t border-slate-200/80">
+        <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 space-y-6">
+          <div className="flex flex-col md:flex-row md:items-end justify-between gap-4">
+            <div>
+              <span className="text-xs font-bold uppercase tracking-wider text-[#0F766E]">
+                Integrated Peshawar Care Ecosystem
+              </span>
+              <h2 className="text-2xl sm:text-3xl font-extrabold text-[#1E293B] mt-1">
+                Pharmacies, Diagnostic Labs &amp; Home Delivery
+              </h2>
+              <p className="text-xs sm:text-sm text-slate-600 mt-1 max-w-2xl">
+                Connect your doctor&apos;s verified prescription to approved Peshawar pharmacies, diagnostic laboratories, and consent-based home delivery or sample collection.
+              </p>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-3 gap-5">
+            <div className="rounded-2xl border border-slate-200 bg-[#F8FAFC] p-6 space-y-3">
+              <h3 className="text-base font-extrabold text-slate-900">Pharmacy Marketplace</h3>
+              <p className="text-xs text-slate-600">
+                Compare medicine prices and stock across verified Peshawar pharmacies with home delivery or pickup.
+              </p>
+              <div className="flex flex-wrap gap-2 pt-1">
+                <Link href="/pharmacies" className="rounded-xl bg-[#0F766E] px-3.5 py-2 text-xs font-bold text-white">
+                  Browse Medicines
+                </Link>
+                <Link href="/pharmacy/register" className="rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-700">
+                  Register Pharmacy
+                </Link>
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-slate-200 bg-[#F8FAFC] p-6 space-y-3">
+              <h3 className="text-base font-extrabold text-slate-900">Laboratory Marketplace</h3>
+              <p className="text-xs text-slate-600">
+                Compare test fees across verified Peshawar diagnostic labs and schedule home sample collection.
+              </p>
+              <div className="flex flex-wrap gap-2 pt-1">
+                <Link href="/laboratories" className="rounded-xl bg-[#0F766E] px-3.5 py-2 text-xs font-bold text-white">
+                  Compare Lab Tests
+                </Link>
+                <Link href="/laboratory/register" className="rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-700">
+                  Register Laboratory
+                </Link>
+              </div>
+            </div>
+
+            <div className="rounded-2xl border border-slate-200 bg-[#F8FAFC] p-6 space-y-3">
+              <h3 className="text-base font-extrabold text-slate-900">Delivery &amp; Sample Collection Partners</h3>
+              <p className="text-xs text-slate-600">
+                Join Doctor Markaz as a verified medicine delivery rider or home sample collection partner in Peshawar.
+              </p>
+              <div className="flex flex-wrap gap-2 pt-1">
+                <Link href="/rider/register" className="rounded-xl bg-[#0F766E] px-3.5 py-2 text-xs font-bold text-white">
+                  Register as Rider
+                </Link>
+                <Link href="/rider-dashboard" className="rounded-xl border border-slate-300 bg-white px-3.5 py-2 text-xs font-bold text-slate-700">
+                  Rider Dashboard
+                </Link>
+              </div>
+            </div>
           </div>
         </div>
       </section>

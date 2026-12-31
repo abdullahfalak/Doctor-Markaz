@@ -1,4 +1,5 @@
 const crypto = require("crypto");
+const defaultDb = require("../config/db");
 const { isDeployedEnvironment } = require("../config/env");
 const { computeSessionVersion, verifyAuthToken } = require("../utils/jwtUtils");
 const userModel = require("../models/userModel");
@@ -42,6 +43,25 @@ async function verifyActiveSession(decoded) {
       status: 403,
       message: "Your doctor account has been suspended. Please contact an administrator.",
     };
+  }
+
+  if (["pharmacy", "laboratory", "rider"].includes(sessionUser.role)) {
+    const partnerTableByRole = {
+      pharmacy: "public.pharmacies",
+      laboratory: "public.laboratories",
+      rider: "public.delivery_riders",
+    };
+    const partnerRes = await defaultDb.query(
+      `SELECT verification_status FROM ${partnerTableByRole[sessionUser.role]} WHERE user_id = $1 LIMIT 1`,
+      [userId]
+    );
+    if (partnerRes.rows[0]?.verification_status === "suspended") {
+      return {
+        ok: false,
+        status: 403,
+        message: `Your ${sessionUser.role} account has been suspended. Please contact an administrator.`,
+      };
+    }
   }
 
   const expectedSv = computeSessionVersion(

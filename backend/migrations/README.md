@@ -7,7 +7,7 @@
 
 ## 1. Current Migration Inventory (`backend/migrations/`)
 
-There is **1** baseline bootstrap script plus **9** incremental SQL migrations in `backend/migrations/`:
+There is **1** baseline bootstrap script plus **10** incremental SQL migrations in `backend/migrations/`:
 
 **Baseline Bootstrap (Fresh Empty DB Only):**
 - `000_baseline_schema.sql`
@@ -22,6 +22,7 @@ There is **1** baseline bootstrap script plus **9** incremental SQL migrations i
 7. `add_phase5_webrtc_consultation_lifecycle.sql`
 8. `add_phase7_medical_records_prescriptions_family.sql`
 9. `add_prescription_version_history.sql`
+10. `add_phase8_healthcare_marketplace.sql`
 
 > **Important:** There is no automated migration runner CLI in `backend/package.json`. Existing files must **not** be executed blindly in alphabetical order.
 
@@ -68,6 +69,7 @@ Run strictly in this order (`0` on fresh empty DBs only; `1 → 9` on baseline/e
 7. `add_phase5_webrtc_consultation_lifecycle.sql` — *(depends on #1)* sets default `appointments.video_provider = 'webrtc_p2p'`, adds `video_patient_waiting_at`, `video_doctor_ready_at`, `video_last_connection_error`, and `appointments_video_call_status_check`.
 8. `add_phase7_medical_records_prescriptions_family.sql` — *(depends on baseline `patients`, `appointments`, `users`, `doctors`)* creates `patient_family_members` (with composite unique `(id, patient_id)`), adds `appointments.family_member_id` + `appointments_family_member_owner_fkey`, creates `medical_records`, `prescriptions` (1 per `appointment_id`, snapshot columns, `prescriptions_family_member_owner_fkey`), `prescription_items`, and `medical_access_audit_logs` + append-only immutability trigger `trg_prevent_medical_audit_mutation`, and records migration tracking in `schema_migrations`.
 9. `add_prescription_version_history.sql` — *(strictly depends on #8)* creates append-only `prescription_versions`, installs `trg_prevent_prescription_version_mutation` (`BEFORE UPDATE OR DELETE`), adds `version_number` & `is_current` + `idx_prescription_items_rx_current` to `prescription_items`, and records migration tracking in `schema_migrations`.
+10. `add_phase8_healthcare_marketplace.sql` — *(depends on baseline + #8 + #9)* adds `prescribed_tests_json` & `prescription_items.strength`, creates marketplace partner tables (`pharmacies`, `pharmacy_medicines`, `pharmacy_orders`, `pharmacy_order_items`, `laboratories`, `laboratory_branches`, `laboratory_tests`, `laboratory_bookings`, `laboratory_booking_items`, `laboratory_reports`, `delivery_riders`, `delivery_assignments`, `patient_location_preferences`, `marketplace_partner_audit_logs`, `marketplace_complaints`), and records migration tracking in `schema_migrations`. (Created as pending additive SQL; not yet applied to local or remote databases.)
 
 ---
 
