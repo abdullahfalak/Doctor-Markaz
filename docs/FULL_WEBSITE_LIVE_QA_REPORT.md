@@ -326,3 +326,47 @@ All workflows ran in isolated Chrome contexts (`qa-admin`, `qa-pharmacy`, `qa-la
 - **Unpushed Frontend Fixes (`QA-01`–`QA-07`):** Fixes are verified locally in the working tree (`tsc`, `eslint`, `next build`, `60/60` tests, and `http://localhost:3000` checks), not yet pushed to `origin/feature/phase-1-foundation` for Vercel Preview rebuild (`QA-01`–`QA-04` live Preview verification pending push).
 - **Minor UX Observation on `/pharmacies`:** After placing Order #1 (`qty=2`), `/pharmacies` cleared the cart and showed `"Pharmacy order placed successfully."`, while the catalog card retained the pre-order stock count (`In Stock (12)`) until `Refresh` was clicked (`P3`, unedited to preserve scope).
 - **Cloudinary & Production Cutover Prerequisites:** Live positive (`201`) Lab report / doctor verification uploads on Preview remain deferred until `CLOUDINARY_*` credentials are configured (`503` fail-closed confirmed); operator legal-entity placeholders in `/privacy` Section 6 & `/terms` Section 8 require owner details prior to public commercial launch; synthetic staging test records (`users.id=88,91,92,93`, `pharmacies.id=2`, `laboratories.id=2`, `delivery_riders.id=1`, `pharmacy_orders.id=1,2`, `laboratory_bookings.id=1`, `marketplace_complaints.id=1`) remain in staging `br-rapid-lake-be56cqpn` pending cleanup decision.
+
+---
+
+## L. Preview Deployment & Live Verification of QA-01 through QA-07 (`247d901`)
+
+**Deployment Date:** 2027-01-02  
+**Branch:** `feature/phase-1-foundation`  
+**Commit Hash:** `247d901e6c68f40446148509d80caa337b496df0` (`247d901`, `fix: resolve QA-01 through QA-07 frontend issues`)  
+**Scope Committed:** Exact `17` frontend files containing `QA-01`–`QA-07` fixes + initial `docs/FULL_WEBSITE_LIVE_QA_REPORT.md` (`18` files total; pushed strictly to `origin/feature/phase-1-foundation`).
+
+### 1. Vercel Preview Deployment Status
+- **Frontend (`doctor-markaz-cz73` / `prj_2osuAbji68a6SUYIzJi1PHhPe74s`):** **`Ready`** (`22s` build, Preview environment)
+  - **Deployment ID:** `dpl_GgP4soZcJpsRNk2FCj76CPpbk5cy`
+  - **Unique Deployment URL:** `https://doctor-markaz-cz73-at7iil8yg-abdullah-9330.vercel.app/`
+  - **Branch Alias URL:** `https://doctor-markaz-cz73-git-feature-phase-1-foundation-abdullah-9330.vercel.app/`
+- **Backend (`doctor-markaz` / `prj_kcqkw1VzUAQduwNvUaCOiSHL5s2f`):** **`Ready`** (`7s`, Preview environment)
+  - **Deployment ID:** `dpl_AFZ7RM1gUScEJEKVmrFGswQ8M98J`
+  - **Unique Deployment URL:** `https://doctor-markaz-kivzcf23c-abdullah-9330.vercel.app/`
+  - **Branch Alias URL:** `https://doctor-markaz-git-feature-phase-1-foundation-abdullah-9330.vercel.app/`
+- Production, `main`, Vercel environment variables, Neon staging settings, and Upstash settings remained completely untouched.
+
+### 2. Live Preview Browser Verification Results (`dpl_GgP4soZcJpsRNk2FCj76CPpbk5cy`)
+
+| Issue ID | Live Preview Result | Verified Observations |
+| :--- | :---: | :--- |
+| **QA-01** | **PASS** | On unauthenticated `/doctor/6/book`, upfront Patient Sign-In notice (`"Sign in as Patient →"`) is visible. Direct entry of `2027-01-04` into `#booking-date` triggered `GET /api/doctors/6/booked-slots?date=2027-01-04` (`200 OK`), enabled `#booking-time-slot`, populated `09:30`–`16:30`, and selected `09:30` cleanly without submitting. `0` JS errors. |
+| **QA-02** | **PASS** | Verified in signed-in Admin session (`/admin-dashboard` -> Payment Monitoring & Cash Reconciliation): appointments `#108`, `#107`, and `#106` each display `"Dr. Abdullah falak"` once (`0` `"Dr. Dr Abdullah falak"` duplication; `0` JS errors). |
+| **QA-03** | **PASS** | All 3 new role redirects verified live on Preview (`0` JS errors): `pharmacy` (`DM Preview Test Pharmacy`) redirected `/dashboard` -> `/pharmacy-dashboard`; `laboratory` (`DM Preview Test Laboratory`, isolated context `qa-lab-final`) redirected `/dashboard` -> `/laboratory-dashboard`; `rider` (`DM Preview Test Rider`, isolated context `qa-rider-final`) redirected `/dashboard` -> `/rider-dashboard` (none bounced to `/login`). |
+| **QA-04** | **PASS** | `/doctor/6`, `/doctor/6/book`, and `/` all render `"Peshawar"` cleanly without `"Peshawar, Peshawar"` duplication; homepage search labels (`DOCTOR NAME`, `PESHAWAR AREA / LOCALITY`, `SPECIALIZATION`) bound cleanly (`0` console messages). |
+| **QA-05** | **PASS** | Verified both unauthenticated and authenticated states live on Preview (`0` JS errors/messages): unauthenticated `/pharmacies` & `/laboratories` show `"Sign in as a patient to attach a prescription"` and clean empty catalog copy (`"No medicine listings available"` / `"No diagnostic tests available"`); signed-in synthetic patient (`DM QA Test Patient`, isolated context `qa-patient-final`, `0` prescriptions) shows `"No active prescriptions found"` in the `Doctor Prescription (Optional)` dropdown on both `/pharmacies` and `/laboratories` (with `My Dashboard` / `Logout` active). |
+| **QA-06** | **PASS** | `/privacy` Section 4 and `/terms` Section 3 reflect active Pharmacy, Laboratory, and Delivery partner modules (`0` console messages); `/login` displays `Pharmacy`, `Laboratory`, and `Delivery Partner` onboarding links (`0` console messages). |
+| **QA-07** | **PASS** | `/pharmacy/register` (`#ph-fee`) and `/laboratory/register` (`#lab-fee`) enforce `valuemax="50000"` (`valuemin="0"`); `/register`, `/doctor/register`, `/pharmacy/register`, `/laboratory/register`, and `/rider/register` bind `LabelText` and password `autoComplete` cleanly (`0` JS errors/warnings; `1` verbose Chrome `suggested: "username"` hint on registration forms). |
+| **Responsive** | **PASS** | `/doctor/6/book` (`390x844`: `scrollWidth=390`, `overflowPx=0`) and `/login` (`390x844`) verified clean with zero horizontal overflow. |
+
+### 3. Automated Regression Checks Re-Run After Commit `247d901`
+- **Frontend Tests (`node --test tests/*.test.mjs`):** **`60/60` passed** (`0` failed, `0` skipped, exit `0`).
+- **TypeScript (`npx --no-install tsc --noEmit`):** **PASS** (`0` errors).
+- **ESLint (`npm run lint`):** **PASS** (`0` errors, `4` pre-existing `<img>` warnings).
+- **Backend Tests (`ENABLE_PHASE8_DISPOSABLE_PG="true"` + `node --test --test-concurrency=2 tests/*.test.js`):** **`183/183` passed** (`0` failed, `0` skipped, exit `0`).
+
+### 4. Status Summary & Remaining Notes (`0` Failed, `0` Blocked for QA-01–QA-07)
+1. **QA-01 through QA-07 Live Preview Status (`dpl_GgP4soZcJpsRNk2FCj76CPpbk5cy`):** **ALL PASS (`7/7` PASS, `0` FAIL, `0` BLOCKED)**.
+2. **Non-Blocking DevTools DOM Hints:** Chrome DevTools still logs inline form `id`/`name`/label hints inside `/doctor/6/book` (`count: 2` / `count: 1`) and `/admin-dashboard` (`count: 35`), `[verbose]` `suggested: "username"` on partner/doctor signup phone inputs, and `[issue] Session History Item Has Been Marked Skippable (count: 1)` on history transitions (`0` JS runtime errors or warnings).
+3. **Previously Noted Items Unchanged:** `/pharmacies` catalog stock badge stays at pre-order count until `Refresh` is clicked (`P3`), Cloudinary `CLOUDINARY_*` credentials remain unconfigured (`503` upload fail-closed verified), `/privacy` & `/terms` retain operator legal-entity placeholders prior to commercial launch, and synthetic staging records (`users.id=88,91,92,93`) remain in `br-rapid-lake-be56cqpn` pending cleanup decision.
