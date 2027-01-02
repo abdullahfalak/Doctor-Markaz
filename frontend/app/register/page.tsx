@@ -214,7 +214,7 @@ export default function RegisterPage() {
             
             {/* Full Name Field */}
             <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">
+              <label htmlFor="register-name" className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">
                 Full Name
               </label>
               <div className="relative">
@@ -222,7 +222,10 @@ export default function RegisterPage() {
                   <IconUser className="w-4 h-4" />
                 </div>
                 <input
+                  id="register-name"
+                  name="name"
                   type="text"
+                  autoComplete="name"
                   value={name}
                   onChange={(e) => setName(e.target.value)}
                   placeholder="e.g. Ali Khan"
@@ -234,7 +237,7 @@ export default function RegisterPage() {
 
             {/* Phone Number Field */}
             <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">
+              <label htmlFor="register-phone" className="block text-xs font-bold uppercase tracking-wider text-slate-500 mb-2">
                 Phone Number
               </label>
               <div className="relative">
@@ -242,8 +245,11 @@ export default function RegisterPage() {
                   <IconPhone className="w-4 h-4" />
                 </div>
                 <input
+                  id="register-phone"
+                  name="phone"
                   type="tel"
                   inputMode="tel"
+                  autoComplete="tel"
                   value={phone}
                   onChange={(e) => setPhone(e.target.value)}
                   placeholder="03001234567 or +923001234567"
@@ -271,8 +277,10 @@ export default function RegisterPage() {
                 </div>
                 <input
                   id="register-email"
+                  name="email"
                   type="email"
                   inputMode="email"
+                  autoComplete="email"
                   value={email}
                   onChange={(e) => setEmail(e.target.value)}
                   placeholder="name@example.com"
@@ -284,7 +292,7 @@ export default function RegisterPage() {
             {/* Password Field */}
             <div>
               <div className="flex items-center justify-between mb-2">
-                <label className="block text-xs font-bold uppercase tracking-wider text-slate-500">
+                <label htmlFor="register-password" className="block text-xs font-bold uppercase tracking-wider text-slate-500">
                   Password
                 </label>
                 <span className="text-[11px] font-medium text-slate-400">Min 6 characters</span>
@@ -294,7 +302,10 @@ export default function RegisterPage() {
                   <IconLock className="w-4 h-4" />
                 </div>
                 <input
+                  id="register-password"
+                  name="password"
                   type={showPassword ? "text" : "password"}
+                  autoComplete="new-password"
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
                   placeholder="Create a secure password"

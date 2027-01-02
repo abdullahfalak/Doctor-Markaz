@@ -321,6 +321,29 @@ function LoginForm() {
                 Register as Doctor (PMDC)
               </Link>
             </p>
+            <p className="text-xs text-slate-500 pt-1">
+              Healthcare Partner Onboarding:{" "}
+              <Link
+                href="/pharmacy/register"
+                className="font-bold text-[#0F766E] hover:underline underline-offset-4 transition"
+              >
+                Pharmacy
+              </Link>
+              <span aria-hidden="true" className="mx-1.5 text-slate-300">•</span>
+              <Link
+                href="/laboratory/register"
+                className="font-bold text-[#0F766E] hover:underline underline-offset-4 transition"
+              >
+                Laboratory
+              </Link>
+              <span aria-hidden="true" className="mx-1.5 text-slate-300">•</span>
+              <Link
+                href="/rider/register"
+                className="font-bold text-[#0F766E] hover:underline underline-offset-4 transition"
+              >
+                Delivery Partner
+              </Link>
+            </p>
           </div>
 
         </div>

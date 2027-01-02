@@ -41,6 +41,7 @@ function PharmacyMarketplaceContent() {
   // Optional / required read-only linked doctor prescription
   const [linkedPrescription, setLinkedPrescription] = useState<Prescription | null>(null);
   const [patientPrescriptions, setPatientPrescriptions] = useState<Prescription[]>([]);
+  const [hasPatientSession, setHasPatientSession] = useState(false);
   const [selectedPrescriptionId, setSelectedPrescriptionId] = useState<string>(
     rxIdParam ? String(rxIdParam) : ""
   );
@@ -123,6 +124,7 @@ function PharmacyMarketplaceContent() {
       isPatient = false;
     }
     if (!isPatient) return;
+    void Promise.resolve().then(() => setHasPatientSession(true));
 
     const controller = new AbortController();
 
@@ -569,7 +571,7 @@ function PharmacyMarketplaceContent() {
               <div className="rounded-3xl border border-dashed border-slate-300 bg-white p-10 text-center space-y-2">
                 <p className="text-base font-bold text-slate-800">No medicine listings available</p>
                 <p className="text-xs sm:text-sm text-slate-500 max-w-md mx-auto">
-                  Adjust your Peshawar area or search filter, or connect the pharmacy catalog backend API to browse live stock.
+                  No verified Peshawar pharmacies match your current search or area filters yet. Adjust your filters or check back soon.
                 </p>
               </div>
             ) : (
@@ -753,7 +755,9 @@ function PharmacyMarketplaceContent() {
                   <option value="">
                     {patientPrescriptions.length > 0
                       ? "No prescription attached"
-                      : "No active prescriptions loaded (sign in as patient)"}
+                      : hasPatientSession
+                        ? "No active prescriptions found"
+                        : "Sign in as a patient to attach a prescription"}
                   </option>
                   {patientPrescriptions.map((rx) => (
                     <option key={rx.id} value={rx.id}>

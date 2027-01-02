@@ -444,3 +444,12 @@ export function formatDoctorDisplayName(
   if (!stripped) return fallback;
   return `Dr. ${stripped}`;
 }
+
+/**
+ * Format a Peshawar locality without repeating ", Peshawar" when the area is already Peshawar.
+ */
+export function formatPeshawarLocality(area: string | null | undefined): string {
+  const clean = String(area || "").trim();
+  if (!clean) return "Peshawar";
+  return /peshawar/i.test(clean) ? clean : `${clean}, Peshawar`;
+}

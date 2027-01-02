@@ -98,7 +98,11 @@ test("Phase 7L Frontend Open Redirect Sanitizer & Homepage CTA Routes", async (t
     assert.match(dashboardSrc, /focusAppointmentById\(nextUpcomingAppointment\.id,\s*"upcoming"\)/);
     assert.doesNotMatch(dashboardSrc, /href=\{`\/doctor\/\$\{nextUpcomingAppointment\.doctor_id\}\/book`\}[\s\S]{0,200}View Details/);
     assert.doesNotMatch(bookSrc, /Khyber Pakhtunkhwa/);
-    assert.match(bookSrc, /doctor\?\.area\s*\?\s*`\$\{doctor\.area\},\s*Peshawar`\s*:\s*"Peshawar"/);
+    assert.match(bookSrc, /formatPeshawarLocality\(doctor\?\.area\)/);
+    const { formatPeshawarLocality } = loadTsModule("lib/api.ts");
+    assert.equal(formatPeshawarLocality("Peshawar"), "Peshawar");
+    assert.equal(formatPeshawarLocality("Hayatabad"), "Hayatabad, Peshawar");
+    assert.equal(formatPeshawarLocality(null), "Peshawar");
   });
 
   await t.test("4. Pagination helpers deduplicate appended records and Load More UI renders across paginated views", () => {

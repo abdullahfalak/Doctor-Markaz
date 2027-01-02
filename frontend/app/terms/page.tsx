@@ -102,7 +102,7 @@ export default function TermsAndConditionsPage() {
               Practitioners applying to join Doctor Markaz must submit their PMDC registration details, clinic location in Peshawar, and supporting credentials for manual review by platform administrators. Unverified, rejected, or suspended doctors are blocked from appearing in public search and accepting appointments. While Doctor Markaz checks submitted credentials prior to listing, each practitioner remains independently responsible for maintaining valid licensure and for all clinical care they provide.
             </p>
             <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
-              Pharmacy ordering and diagnostic laboratory marketplaces are not currently active on Doctor Markaz; any future provider categories would remain subject to independent credential verification and separate terms.
+              Verified Peshawar pharmacies, diagnostic laboratories, and delivery partners undergo independent administrator verification prior to publishing listings or fulfilling orders. Each partner remains responsible for maintaining valid Drug Sale Licenses or KP Healthcare Commission / regulatory registrations and complying with prescription-medicine requirements.
             </p>
           </section>
 

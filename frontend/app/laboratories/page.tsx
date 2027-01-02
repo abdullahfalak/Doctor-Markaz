@@ -48,6 +48,7 @@ function LaboratoryMarketplaceContent() {
   );
   const [prescriptionError, setPrescriptionError] = useState("");
   const [familyMembers, setFamilyMembers] = useState<FamilyMember[]>([]);
+  const [hasPatientSession, setHasPatientSession] = useState(false);
   const [selectedFamilyMemberId, setSelectedFamilyMemberId] = useState("");
   const [selectedBranchId, setSelectedBranchId] = useState("");
   const [selectedTests, setSelectedTests] = useState<LaboratoryTestListing[]>([]);
@@ -124,6 +125,7 @@ function LaboratoryMarketplaceContent() {
       isPatient = false;
     }
     if (!isPatient) return;
+    void Promise.resolve().then(() => setHasPatientSession(true));
 
     const controller = new AbortController();
 
@@ -505,7 +507,7 @@ function LaboratoryMarketplaceContent() {
               <div className="rounded-3xl border border-dashed border-slate-300 bg-white p-10 text-center space-y-2">
                 <p className="text-base font-bold text-slate-800">No diagnostic tests available</p>
                 <p className="text-xs sm:text-sm text-slate-500">
-                  Adjust your Peshawar filters or connect the laboratory catalog backend endpoints.
+                  No verified Peshawar diagnostic laboratories match your current filters yet. Try clearing filters or check back soon.
                 </p>
               </div>
             ) : (
@@ -660,7 +662,9 @@ function LaboratoryMarketplaceContent() {
                   <option value="">
                     {patientPrescriptions.length > 0
                       ? "No prescription attached"
-                      : "No active prescriptions loaded (sign in as patient)"}
+                      : hasPatientSession
+                        ? "No active prescriptions found"
+                        : "Sign in as a patient to attach a prescription"}
                   </option>
                   {patientPrescriptions.map((rx) => {
                     const testNames = Array.isArray(rx.prescribed_tests)

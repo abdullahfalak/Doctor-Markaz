@@ -266,6 +266,7 @@ export default function RiderRegisterPage() {
                 <input
                   id="rd-pass"
                   type="password"
+                  autoComplete="new-password"
                   required
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}

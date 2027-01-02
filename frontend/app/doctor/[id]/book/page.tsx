@@ -7,6 +7,7 @@ import {
   API_URL,
   formatCurrencyPkr,
   formatDate,
+  formatPeshawarLocality,
   formatTime,
   getCurrentPktHHMM,
   getImageUrl,
@@ -155,6 +156,8 @@ function BookAppointmentContent() {
   const [familyMembers, setFamilyMembers] = useState<FamilyMember[]>([]);
   const [loadingFamilyMembers, setLoadingFamilyMembers] = useState(false);
   const [selectedBookingFor, setSelectedBookingFor] = useState<string>("self");
+  const [hasPatientSession, setHasPatientSession] = useState(true);
+  const lastSlotSyncKeyRef = useRef("");
 
   const [message, setMessage] = useState("");
   const [error, setError] = useState("");
@@ -322,13 +325,21 @@ function BookAppointmentContent() {
   useEffect(() => {
     const token = typeof window !== "undefined" ? localStorage.getItem("doctorMarkazToken") : null;
     const rawUser = typeof window !== "undefined" ? localStorage.getItem("doctorMarkazUser") : null;
-    if (!token || !rawUser) return;
-    try {
-      const parsed = JSON.parse(rawUser);
-      if (parsed?.role !== "patient") return;
-    } catch {
+    if (!token || !rawUser) {
+      void Promise.resolve().then(() => setHasPatientSession(false));
       return;
     }
+    try {
+      const parsed = JSON.parse(rawUser);
+      if (parsed?.role !== "patient") {
+        void Promise.resolve().then(() => setHasPatientSession(false));
+        return;
+      }
+    } catch {
+      void Promise.resolve().then(() => setHasPatientSession(false));
+      return;
+    }
+    void Promise.resolve().then(() => setHasPatientSession(true));
 
     const controller = new AbortController();
     void Promise.resolve().then(async () => {
@@ -457,6 +468,7 @@ function BookAppointmentContent() {
       );
 
       if (!matchingDay) {
+        lastSlotSyncKeyRef.current = selectedDate;
         if (!options.preserveMessages) {
           setError(
             "Doctor is not available on this day. Please select another date."
@@ -465,6 +477,7 @@ function BookAppointmentContent() {
         return;
       }
 
+      lastSlotSyncKeyRef.current = selectedDate;
       setLoadingBookedSlots(true);
 
       try {
@@ -527,6 +540,14 @@ function BookAppointmentContent() {
       void handleDateChange(trimmed, { preferredTime: queryTimeParam });
     });
   }, [loadingDoctor, loadingAvailability, queryDateParam, queryTimeParam, handleDateChange]);
+
+  useEffect(() => {
+    if (loadingAvailability || availability.length === 0 || !date) return;
+    if (lastSlotSyncKeyRef.current === date) return;
+    void Promise.resolve().then(() => {
+      void handleDateChange(date, { preserveMessages: true });
+    });
+  }, [loadingAvailability, availability.length, date, handleDateChange]);
 
   // ==========================================
   // Determine if Doctor is Unavailable (Trigger for Alternatives)
@@ -880,7 +901,7 @@ function BookAppointmentContent() {
             </p>
 
             <p className="text-xs sm:text-sm text-slate-500 mt-1">
-              📍 {doctor?.area ? `${doctor.area}, Peshawar` : "Peshawar"}
+              📍 {formatPeshawarLocality(doctor?.area)}
             </p>
 
             <p className="text-sm sm:text-base text-slate-800 font-bold mt-3">
@@ -962,6 +983,20 @@ function BookAppointmentContent() {
           )}
 
           {/* Form */}
+          {!hasPatientSession && (
+            <div className="mb-5 rounded-xl border border-amber-200 bg-amber-50/80 px-4 py-3 text-xs sm:text-sm text-amber-950 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+              <span>
+                You can browse available dates and slots below. Patient sign-in is required to confirm your appointment.
+              </span>
+              <Link
+                href={`/login?redirect=${encodeURIComponent(`/doctor/${doctorId}/book`)}`}
+                className="shrink-0 font-bold text-[#0F766E] hover:underline"
+              >
+                Sign in as Patient →
+              </Link>
+            </div>
+          )}
+
           <form onSubmit={handleBooking} className="space-y-5 sm:space-y-6">
             {/* Family Member Selection */}
             <div className="rounded-2xl border border-slate-200/80 bg-slate-50/70 p-4 space-y-2.5">
@@ -1072,14 +1107,22 @@ function BookAppointmentContent() {
 
             {/* Date */}
             <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-2">
+              <label htmlFor="booking-date" className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-2">
                 Appointment Date
               </label>
 
               <input
+                id="booking-date"
+                name="appointmentDate"
                 type="date"
                 value={date}
                 onChange={(e) => handleDateChange(e.target.value)}
+                onInput={(e) => {
+                  const nextVal = e.currentTarget.value;
+                  if (nextVal && nextVal !== date) {
+                    void handleDateChange(nextVal);
+                  }
+                }}
                 required
                 min={today}
                 disabled={loadingAvailability || availability.length === 0 || !isAcceptingAppointments}
@@ -1101,7 +1144,7 @@ function BookAppointmentContent() {
 
             {/* Time */}
             <div>
-              <label className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-2">
+              <label htmlFor="booking-time-slot" className="block text-xs font-bold uppercase tracking-wider text-slate-600 mb-2">
                 Appointment Time Slot
               </label>
 
@@ -1112,6 +1155,8 @@ function BookAppointmentContent() {
                 </div>
               ) : (
                 <select
+                  id="booking-time-slot"
+                  name="appointmentTimeSlot"
                   value={time}
                   onChange={(e) => setTime(e.target.value)}
                   required

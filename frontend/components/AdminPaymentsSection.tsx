@@ -5,6 +5,7 @@ import {
   API_URL,
   formatCurrencyPkr,
   formatDate,
+  formatDoctorDisplayName,
   formatPaymentMethodLabel,
   formatTime,
   getPaymentStatusBadge,
@@ -351,7 +352,9 @@ export default function AdminPaymentsSection({
 
                       <td className="px-3 py-3">
                         <p className="font-bold text-slate-800">{item.patient_name}</p>
-                        <p className="text-[11px] text-slate-500">Dr. {item.doctor_name}</p>
+                        <p className="text-[11px] text-slate-500">
+                          {formatDoctorDisplayName(item.doctor_name)}
+                        </p>
                       </td>
 
                       <td className="px-3 py-3">

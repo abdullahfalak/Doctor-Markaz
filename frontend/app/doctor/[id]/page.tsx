@@ -8,6 +8,7 @@ import {
   getImageUrl,
   formatTime,
   formatDate,
+  formatPeshawarLocality,
   mergePaginatedById,
   resolveHasMore,
 } from "@/lib/api";
@@ -486,7 +487,7 @@ export default function DoctorProfilePage() {
                   <div className="mt-3 flex flex-wrap items-center gap-y-1.5 gap-x-4 text-xs sm:text-sm text-slate-500">
                     <div className="flex items-center gap-1.5">
                       <IconLocation className="w-4 h-4 text-slate-400 shrink-0" />
-                      <span>{doctor.area}, Peshawar</span>
+                      <span>{formatPeshawarLocality(doctor.area)}</span>
                     </div>
                     <div className="flex items-center gap-1.5">
                       <IconHospital className="w-4 h-4 text-slate-400 shrink-0" />
@@ -631,7 +632,7 @@ export default function DoctorProfilePage() {
                       {doctor.clinic_name || "Private Clinic"}
                     </p>
                     <p className="text-xs text-slate-500 mt-1">
-                      {doctor.area}, Peshawar
+                      {formatPeshawarLocality(doctor.area)}
                     </p>
                   </div>
                 </div>
@@ -653,7 +654,7 @@ export default function DoctorProfilePage() {
                   </h3>
                 </div>
                 <p className="text-sm text-slate-700 leading-relaxed">
-                  {doctor.address || `${doctor.clinic_name}, ${doctor.area}, Peshawar`}
+                  {doctor.address || `${doctor.clinic_name}, ${formatPeshawarLocality(doctor.area)}`}
                 </p>
                 <div className="mt-4 pt-4 border-t border-slate-100 flex items-center gap-2 text-xs font-semibold text-[#0F766E]">
                   <span>Outpatient Consultation Facility</span>

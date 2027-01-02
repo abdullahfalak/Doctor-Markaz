@@ -369,6 +369,7 @@ export default function DoctorRegisterPage() {
                     <input
                       id="doc-reg-password"
                       type={showPassword ? "text" : "password"}
+                      autoComplete="new-password"
                       required
                       minLength={6}
                       maxLength={128}
@@ -395,6 +396,7 @@ export default function DoctorRegisterPage() {
                   <input
                     id="doc-reg-confirm-password"
                     type={showPassword ? "text" : "password"}
+                    autoComplete="new-password"
                     required
                     minLength={6}
                     maxLength={128}

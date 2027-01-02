@@ -238,6 +238,7 @@ export default function PharmacyRegisterPage() {
                 <input
                   id="ph-pass"
                   type="password"
+                  autoComplete="new-password"
                   required
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
@@ -266,6 +267,7 @@ export default function PharmacyRegisterPage() {
                     id="ph-fee"
                     type="number"
                     min={0}
+                    max={50000}
                     value={deliveryFeePkr}
                     onChange={(e) => setDeliveryFeePkr(e.target.value)}
                     className="w-24 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold"

@@ -124,10 +124,10 @@ export default function PrivacyPolicyPage() {
 
           <section className="space-y-3">
             <h2 className="text-lg sm:text-xl font-bold text-slate-900">
-              4. Features Not Currently Active
+              4. Active Platform Modules &amp; Deferred External Services
             </h2>
             <p className="text-sm sm:text-base text-slate-600 leading-relaxed">
-              Doctor Markaz does not claim functionality that is not enabled in this deployment. Unless explicitly indicated in the live interface, automated SMS/OTP messaging, online third-party card/wallet gateways, pharmacy ordering, and laboratory test booking marketplaces are not active.
+              Doctor Markaz supports verified Peshawar doctor appointments, electronic prescriptions, verified pharmacy medicine ordering, diagnostic laboratory test bookings, and consent-based delivery tracking. Patient GPS delivery coordinates are stored only with explicit user consent and are cleared immediately upon revocation or assignment completion. Automated SMS/OTP messaging and live third-party online card/wallet gateways remain inactive unless explicitly enabled in the booking or checkout interface.
             </p>
           </section>
 

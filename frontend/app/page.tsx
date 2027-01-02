@@ -714,11 +714,13 @@ export default function HomePage() {
 
                 {/* Doctor Name Field */}
                 <div>
-                  <label className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-500 mb-1.5 sm:mb-2">
+                  <label htmlFor="search-doctor-name" className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-500 mb-1.5 sm:mb-2">
                     <IconSearch className="w-3.5 h-3.5 text-[#0F766E]" />
                     <span>Doctor Name</span>
                   </label>
                   <input
+                    id="search-doctor-name"
+                    name="doctorName"
                     type="text"
                     value={doctorName}
                     onChange={(e) => setDoctorName(e.target.value)}
@@ -730,11 +732,13 @@ export default function HomePage() {
 
                 {/* Area Dropdown */}
                 <div>
-                  <label className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-500 mb-1.5 sm:mb-2">
+                  <label htmlFor="search-doctor-area" className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-500 mb-1.5 sm:mb-2">
                     <IconLocation className="w-3.5 h-3.5 text-[#0F766E]" />
                     <span>Peshawar Area / Locality</span>
                   </label>
                   <select
+                    id="search-doctor-area"
+                    name="area"
                     value={area}
                     onChange={(e) => setArea(e.target.value)}
                     className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 sm:px-4 py-2.5 sm:py-3 text-base sm:text-sm text-[#1E293B] outline-none transition focus:border-[#0F766E] focus:bg-white focus:ring-4 focus:ring-teal-500/10"
@@ -750,11 +754,13 @@ export default function HomePage() {
 
                 {/* Specialization Dropdown */}
                 <div>
-                  <label className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-500 mb-1.5 sm:mb-2">
+                  <label htmlFor="search-doctor-spec" className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-slate-500 mb-1.5 sm:mb-2">
                     <IconStethoscope className="w-3.5 h-3.5 text-[#0F766E]" />
                     <span>Specialization</span>
                   </label>
                   <select
+                    id="search-doctor-spec"
+                    name="specialization"
                     value={specialization}
                     onChange={(e) => setSpecialization(e.target.value)}
                     className="w-full rounded-xl border border-slate-200 bg-slate-50/50 px-3.5 sm:px-4 py-2.5 sm:py-3 text-base sm:text-sm text-[#1E293B] outline-none transition focus:border-[#0F766E] focus:bg-white focus:ring-4 focus:ring-teal-500/10"
@@ -959,12 +965,12 @@ export default function HomePage() {
               </div>
               <h3 className="text-xl font-bold text-[#1E293B]">
                 {area
-                  ? `No verified doctors found in ${area}, Peshawar`
+                  ? `No verified doctors found in ${/peshawar/i.test(area) ? area : `${area}, Peshawar`}`
                   : "No doctors match your criteria"}
               </h3>
               <p className="text-slate-500 text-sm mt-2 max-w-md mx-auto">
                 {area
-                  ? `There are currently no PMDC-verified doctors listed in ${area}, Peshawar for your selected filters. Try clearing your filters to view all available Peshawar doctors.`
+                  ? `There are currently no PMDC-verified doctors listed in ${/peshawar/i.test(area) ? area : `${area}, Peshawar`} for your selected filters. Try clearing your filters to view all available Peshawar doctors.`
                   : "No active schedules were found for the selected Peshawar locality or specialty. Try clearing your filters to view all available verified Peshawar doctors."}
               </p>
               <button

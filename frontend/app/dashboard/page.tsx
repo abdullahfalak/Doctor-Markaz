@@ -578,6 +578,12 @@ export default function DashboardPage() {
           router.push("/doctor-dashboard");
         } else if (parsedUser.role === "admin") {
           router.push("/admin-dashboard");
+        } else if (parsedUser.role === "pharmacy") {
+          router.push("/pharmacy-dashboard");
+        } else if (parsedUser.role === "laboratory") {
+          router.push("/laboratory-dashboard");
+        } else if (parsedUser.role === "rider") {
+          router.push("/rider-dashboard");
         } else {
           router.push("/login");
         }

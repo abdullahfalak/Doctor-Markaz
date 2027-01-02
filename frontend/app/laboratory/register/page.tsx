@@ -225,6 +225,7 @@ export default function LaboratoryRegisterPage() {
                 <input
                   id="lab-pass"
                   type="password"
+                  autoComplete="new-password"
                   required
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
@@ -253,6 +254,7 @@ export default function LaboratoryRegisterPage() {
                     id="lab-fee"
                     type="number"
                     min={0}
+                    max={50000}
                     value={collectionFee}
                     onChange={(e) => setCollectionFee(e.target.value)}
                     className="w-24 rounded-lg border border-slate-300 bg-white px-2.5 py-1.5 text-xs font-bold"
